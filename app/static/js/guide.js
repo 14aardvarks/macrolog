@@ -5,7 +5,7 @@ export const GUIDE_TITLE = 'How to Use Macrolog';
 export const GUIDE = [
   { heading: 'Logging a Food', bullets: [
     'Tap Add, then pick from Favorites, Yesterday or Recipes.',
-    'Top to bottom: Enter Manually, Scan Barcode, Search, Source, Meal.',
+    'Top to bottom: Enter Manually, Scan Barcode, Search, Source.',
     'Scan Barcode starts the camera at once.',
     'No camera? Take a photo of the barcode, or type the digits under it.',
     'Set the amount, then tap Log.',
@@ -19,10 +19,10 @@ export const GUIDE = [
     'Claude is asked only when you tap Search, never while you type.',
     'Tap the estimate to check the values, then save it.',
   ] },
-  { heading: 'The Meal Selector on Add', bullets: [
-    'It filters the lists by meal: Breakfast, Lunch, Dinner, Snack or Dessert.',
-    'All shows everything.',
-    'In the ingredient finder, Past Foods follows it too.',
+  { heading: 'Meals on Add', bullets: [
+    'Add never hides a favorite or recipe because of its meal.',
+    'Items you eat at this time of day come first.',
+    'The Meal choice next to Log decides where a food goes.',
     'Dessert is never picked for you from the time of day. Choose it yourself.',
   ] },
   { heading: 'The Picker', bullets: [
@@ -58,7 +58,8 @@ export const GUIDE = [
     'Delete Food hides a food from your lists. Past log entries and recipes keep it.',
     'Nothing asks first. Undo in the notice puts the food back in your lists.',
     'Logging, favoriting or scanning a deleted food brings it back.',
-    'Untagged items show under every meal. Logging with a meal adds its tag.',
+    'Meal tags put an item first on Add at that meal.',
+    'Logging with a meal adds its tag.',
   ] },
   { heading: 'Recipes', bullets: [
     'The Recipes tab shows each recipe as a card with its photo, summary and tags.',

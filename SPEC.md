@@ -434,8 +434,8 @@ Screens: Login, Today, Add, Recipes, Picker, Claude fallback, Settings. Bottom n
   Import, Match Ingredients and the recipe screen mark the Recipes tab; Save, Save and Continue, Cancel and Back come back to it.
 - Start screen is a per-user setting (`today`, `scan`, `search`, `ai`) fetched from /api/settings after login. Today = running macros.
 - Today: Calorie Split chart, then the Macro Nutrients heading with bars for calories, carbs, protein, fat showing `value / target (percent)`, each fill colored by percent of goal (see Bar levels below),
-- Today quick add: an Add Food button tops the entries column (list and table views) and opens Add. In list view every meal group, empty ones too (util.js `mealGroupsAll`),
-  has a row of equal width Add, Scan and Search buttons (aria-labels from `quickLabel`, for example "Add to Lunch") under its entries; the table view has no such row (Add Food covers it). They set `state.quickMeal`, then open Add, Add with `focus` (search box focused), or Scan with autostart. `addMeal()` prefers `quickMeal`, so the Add Meal select, the picker after a barcode lookup (lookup passes it as the picker's meal) and logging use it; it never changes `state.addMeal` and is cleared when Today renders, a bottom tab is tapped or Meal is changed on Add, so the Default Meal behavior of the Add tab is unchanged. Back returns to Today.
+- Today quick add (stale before v88, removed): the per meal Add, Scan and Search rows, `state.quickMeal`, `addMeal()` and the Add Meal
+  select are gone from the code; Today has the Add and Scan buttons above the entries. Add opens with no meal filter (see Meal Filter Removed on Add).
   then a Micro Nutrients section (heading with a small arrow button, aria-expanded, open state saved as micros_open) with one thin bar row per
   shown nutrient: `value / target unit`, Goal or Limit, a "N of M foods" note when some entries lack data, limit bars follow Bar levels below; goal bars (fiber, potassium, calcium, iron, vitamin D) stay the normal color because passing a goal is fine.
 - Bar levels (util.js `barLevel(pct)` returns `ok`, `near` or `over`; `barState(total, target)` returns `{ level, cue }` from the exact total and target, so display rounding never moves a bar): ok up to and including 75%, near above 75%, over above 100%. Fill classes `.fill.near` (orange, --bar-near) and `.fill.over` (red, --bar-over), each with light and dark values. Color is never the only cue: near shows the text Near Limit and over shows Over, in a `.cue` span next to the amount (colors --cue-near and --cue-over, chosen for text contrast), and the same word is appended to the bar's `aria-valuetext`. No target, or an unknown total (micro dash), gives ok and no cue. Applies to the four macro bars and the limit micro bars, the only goal bars in the app (the table view has none). Protein and the other macros have no limit versus target flag, so all four use the levels.
@@ -468,7 +468,7 @@ Screens: Login, Today, Add, Recipes, Picker, Claude fallback, Settings. Bottom n
   the `ai` screen with params.draft, the same editable draft form ("Check What Claude Estimated") that saves through POST /api/foods.
   The last estimate is kept for the session so Back does not ask again. Without Claude for the user, a short hint says so.
   Typed barcode digits and Scan behave the same for every source.
-- Add: Search, Scan and the Meal selector sit above the Favorites/Yesterday/Recipes tabs and list. The Recipes list there is one plain list, the recipes last edited or added first (the same `sortRecipes` Recent order), filtered by the Meal selector. Lists show 20 items with a Show More button.
+- Add: Search and Scan sit above the Favorites/Yesterday/Recipes tabs and list (no Meal selector since v88). The Recipes list there is one plain list, the recipes last edited or added first (the same `sortRecipes` Recent order), then sorted by meal with `sortByMeal`. Lists show 20 items with a Show More button.
 - Amounts (util.js `qtyText`, the one place an amount becomes text; amountText, amountLabel, rowAmountText use it): the per user
   setting amount_format (Settings, Show amounts as) picks fractions or decimals. In fraction mode servings, cooking measures (cup,
   tbsp, tsp, fl oz) and counts (slice, clove, no unit) always round to the nearest friendly fraction, never a decimal (1/8, 1/4, 1/3, 1/2, 2/3, 3/4, whole
@@ -1344,4 +1344,18 @@ GET    /api/photos/{name}  -> image/jpeg, Cache-Control "private, max-age=315360
   tapping the chosen amount types it (as before), and Enter or F2 on the focused amount wheel does the same for keyboards
   (`makeWheel` onTap). The wheel's accessible name says so. Typing keeps the same box in place of the wheel.
 - Guide: "Tap the chosen amount to type it." and "Meal and Log stay at the bottom, just above the tabs." Shell cache macrolog-shell-v87.
+
+## Meal Filter Removed on Add (v88, simplification phase 1)
+- Add has no Meal select. It used to filter Favorites and Recipes strictly by tag and default to the time of day, so a favorite
+  tagged Breakfast (logging with a meal adds the tag) vanished at 3 pm ("No favorites tagged snack"). Now nothing on Add is ever
+  hidden by meal: util.js `sortByMeal(items, meal)` puts the meal of the moment first (app.js `defaultMeal`: the Default Meal
+  setting or `guessMeal`), ordered by times logged as that meal, then tagged with it, then untagged, then the rest, ties in their
+  own order. Favorites and Add's Recipes list use it; Yesterday is always grouped by meal and each row opens with yesterday's meal
+  preselected; the ingredient finder (Favorites and Past Foods) has no Meal select either and Past Foods asks /api/quick/recent with
+  no meal. The meal a food is logged to comes from the picker or checklist footer (Default Meal or the time of day, changeable there).
+- Removed: `filterSaved`, `filterByMeal`, the meal arguments of `emptyText(kind)` ("Choose All" texts), `state.addMeal`,
+  `state.quickMeal`, `addMeal()`, `chosenMeal()`. MEAL_FILTERS stays for Saved and the Recipes tab, which still filter by tag
+  (Saved is where tags are managed; its hint now says tags put an item first on Add).
+- Guide section "Meals on Add" replaces "The Meal Selector on Add". Tests: tests/ui/mealfilter.test.mjs, dessert.test.mjs,
+  recipe.test.mjs. Shell cache macrolog-shell-v88.
 

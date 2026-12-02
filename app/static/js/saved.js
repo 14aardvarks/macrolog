@@ -132,7 +132,7 @@ export async function renderSaved(root, ctx) {
   root.appendChild(h('section', { class: 'screen saved' },
     h('div', { class: 'bar' }, h('button', { class: 'btn ghost', type: 'button', onclick: ctx.back }, 'Back')),
     h('h1', null, 'Saved'),
-    h('p', { class: 'sub' }, 'Meal tags decide where a favorite or recipe shows on Add. Untagged items show under every meal.'),
+    h('p', { class: 'sub' }, 'Meal tags put a favorite or recipe first on Add at that meal. Add never hides one.'),
     h('div', { class: 'saved-filter', role: 'search' }, q, h('label', { class: 'meal-pick' }, h('span', null, 'Meal'), mealSel)),
     h('p', { class: 'sub' }, 'The meal filter applies to favorites and recipes.'),
     lists));

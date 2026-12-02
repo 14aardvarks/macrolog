@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  MEALS, MEAL_LABELS, groupByMeal, guessMeal, filterByMeal, filterSaved, filterSavedItems, toggleMeal, mealWord, emptyText,
+  MEALS, MEAL_LABELS, groupByMeal, guessMeal, sortByMeal, filterSavedItems, toggleMeal, mealWord,
   recipeBody, newRecipeDraft,
 } from '../../app/static/js/util.js';
 import { tagsText } from '../../app/static/js/recipeimport.js';
@@ -22,14 +22,11 @@ test('guessMeal never picks dessert', () => {
   for (let h = 0; h < 24; h++) assert.notEqual(guessMeal(h), 'dessert', 'hour ' + h);
 });
 
-test('Add filter: tagged dessert items and untagged items show under Dessert', () => {
+test('Add order: dessert items first for dessert, nothing hidden', () => {
   const it = [{ id: 1, meals: ['dessert'] }, { id: 2, meals: [] }, { id: 3, meals: ['snack'] }, { id: 4 },
     { id: 5, meals: ['dinner', 'dessert'], counts: { dessert: 3 } }];
-  assert.deepEqual(filterSaved(it, 'dessert').map((i) => i.id), [5, 1, 2, 4]);
-  assert.deepEqual(filterSaved(it, 'snack').map((i) => i.id), [2, 3, 4]);
-  assert.deepEqual(filterByMeal([{ id: 1, meal: 'dessert' }, { id: 2, meal: 'snack' }], 'dessert').map((i) => i.id), [1]);
-  assert.equal(emptyText('yesterday', 'dessert', true), 'Nothing for dessert yesterday.');
-  assert.equal(emptyText('recipes', 'dessert', true), 'No recipes tagged dessert. Choose All to see every recipe.');
+  assert.deepEqual(sortByMeal(it, 'dessert').map((i) => i.id), [5, 1, 2, 4, 3]);
+  assert.deepEqual(sortByMeal(it, 'snack').map((i) => i.id), [3, 2, 4, 1, 5]);
 });
 
 test('Saved filter is strict for dessert', () => {

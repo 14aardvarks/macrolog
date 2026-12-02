@@ -374,22 +374,19 @@ export const canSaveRecipe = (ticked, name) => ticked > 0 && String(name || '').
 export const MEAL_FILTERS = ['all', ...MEALS];
 export const MEAL_FILTER_LABELS = { all: 'All', ...MEAL_LABELS };
 
-// Items for the chosen meal. 'all' (or anything unknown) keeps everything. Items with no meal show only under 'all'.
-// An item matches through item.meal (a string) or item.meals (an array, used by recipes).
-export function filterByMeal(items, meal) {
-  const list = items || [];
-  if (!MEALS.includes(meal)) return list.slice();
-  return list.filter((it) => (Array.isArray(it.meals) ? it.meals.includes(meal) : it.meal === meal));
-}
-
-// Saved favorites and recipes carry meals (their tags) and counts ({meal: times logged}). Untagged items show under every meal.
-// For a chosen meal the items logged most often as that meal come first, the rest keep their order.
-export function filterSaved(items, meal) {
-  const list = items || [];
-  if (!MEALS.includes(meal)) return list.slice();
+// Add's lists are never filtered by meal (v88): a breakfast favorite still shows at 3 pm, just lower down. Favorites and recipes
+// carry meals (their tags) and counts ({meal: times logged}); an item may instead carry meal (a string). For the meal of the moment
+// (the Default Meal setting or the time of day) items logged most often as that meal come first, then items tagged with it, then
+// untagged ones, then the rest; ties keep their order. Anything but a known meal keeps the order. Never changes the input.
+export function sortByMeal(items, meal) {
+  const list = (items || []).slice();
+  if (!MEALS.includes(meal)) return list;
   const count = (it) => (it.counts && it.counts[meal]) || 0;
-  return list.filter((it) => !(it.meals && it.meals.length) || it.meals.includes(meal))
-    .map((it, i) => ({ it, i })).sort((x, y) => count(y.it) - count(x.it) || x.i - y.i).map((x) => x.it);
+  const rank = (it) => {
+    const tags = Array.isArray(it.meals) ? it.meals : it.meal ? [it.meal] : [];
+    return tags.includes(meal) ? 0 : tags.length ? 2 : 1;
+  };
+  return list.map((it, i) => ({ it, i })).sort((x, y) => count(y.it) - count(x.it) || rank(x.it) - rank(y.it) || x.i - y.i).map((x) => x.it);
 }
 
 // Paging for long lists: the first `shown` items and how many are left.
@@ -471,12 +468,10 @@ export function sourceLabel(source) { return Object.prototype.hasOwnProperty.cal
 export function isEstimate(source) { return source === 'ai'; }
 
 // Text for an empty list. kind is favorites, yesterday or recipes. hasAny says the unfiltered list had items.
-export function emptyText(kind, meal, hasAny) {
-  const w = mealWord(meal);
-  if (kind === 'yesterday') return w ? 'Nothing for ' + w + ' yesterday.' : 'Nothing from yesterday.';
-  if (kind === 'recent') return w ? 'No past foods logged as ' + w + '. Choose All to see every past food.' : 'No past foods yet. Foods you log show up here.';
-  const one = kind === 'recipes' ? 'recipe' : 'favorite';
-  if (w && hasAny) return 'No ' + kind + ' tagged ' + w + '. Choose All to see every ' + one + '.';
+// The empty list text on Add. Lists are never filtered by meal (v88), so it only says the list is empty and how to fill it.
+export function emptyText(kind) {
+  if (kind === 'yesterday') return 'Nothing from yesterday.';
+  if (kind === 'recent') return 'No past foods yet. Foods you log show up here.';
   if (kind === 'recipes') return 'No saved recipes. Make one on the Recipes tab, or tap "Save As Recipe" under a meal on Today.';
   return 'No favorites yet. Tap the star on a food to add one.';
 }

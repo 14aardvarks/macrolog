@@ -3,7 +3,7 @@ import { toast, settleToast } from './toast.js';
 import { h, clear, select, field, message, show, cameraIcon, sourceBadge, kcalCue, checkBlock, stickyActions } from './dom.js';
 import {
   MEALS, MEAL_LABELS, parseDecimal, parseAmount, amountText, servingText, qtyText, amountMemo, setAmountFormat, unitLabel, fmtNum, fmtAmount, groupByMeal, mealGroupsAll, quickLabel, checkedItems, canSaveRecipe, rowAmountText, applyRowPick, draftFits, localDate, progressText, remainingText,
-  sentence, matchAmount, linePick, newRecipeDraft, recipeAddRow, recipeSetRow, stepsBack, barWidth, barState, debounce, digitsOnly, guessMeal, pctTotal, latestGuard, MEAL_FILTERS, MEAL_FILTER_LABELS, filterByMeal, filterSaved, pageOf, PAGE_SIZE, emptyText,
+  sentence, matchAmount, linePick, newRecipeDraft, recipeAddRow, recipeSetRow, stepsBack, barWidth, barState, debounce, digitsOnly, guessMeal, pctTotal, latestGuard, sortByMeal, pageOf, PAGE_SIZE, emptyText,
   entryKey, todayHold, holdFresh, holdTarget, DEFAULT_DISPLAY, searchSource, searchAction, searchHint, aiFeature, aiFeatureOff, searchSources, startSource,
   ownerText, sortRecipes, MAX_AI_TEXT, CLAUDE_CAP_NOTE, FALLBACK_TEXT, FALLBACK_FAILED,
 } from './util.js';
@@ -37,8 +37,8 @@ import { tabOf, routeUrl, formatRoute, startRoute } from './routes.js';
 
 const main = document.getElementById('main');
 const nav = document.getElementById('nav');
-const state = { user: null, settings: { start_screen: 'today', default_meal: null, use_last: true, amount_format: 'fraction', full_claude: false }, display: DEFAULT_DISPLAY, cleanup: null, depth: 0, tab: 'favorites', addMeal: null, quickMeal: null, draft: null, recipe: null, source: null, aiSt: null, claude: null, fallback: null,
-  importInput: null, importDraft: null, importBase: 0, proposals: {}, walks: {}, matchFocus: null, hold: null };  // Import Recipe and matching on the recipe screen  // addMeal, source (null = the Default Search Source setting), aiSt (last /api/ai/status) and claude (last Claude estimate) live for the session only
+const state = { user: null, settings: { start_screen: 'today', default_meal: null, use_last: true, amount_format: 'fraction', full_claude: false }, display: DEFAULT_DISPLAY, cleanup: null, depth: 0, tab: 'favorites', draft: null, recipe: null, source: null, aiSt: null, claude: null, fallback: null,
+  importInput: null, importDraft: null, importBase: 0, proposals: {}, walks: {}, matchFocus: null, hold: null };  // Import Recipe and matching on the recipe screen  // source (null = the Default Search Source setting), aiSt (last /api/ai/status) and claude (last Claude estimate) live for the session only
 const FINDER = ['add', 'picker', 'scan', 'lookup', 'manual', 'ai'];  // screens New Recipe and the recipe screen's Search Another borrow from Add
 
 // The bottom bar button to mark: params.nav when a screen is opened from another tab, the Recipes tab while a recipe
@@ -278,7 +278,7 @@ function restoreToday(hold) {
 
 nav.addEventListener('click', (e) => {
   const b = e.target.closest('button[data-go]');
-  if (b) { state.hold = null; state.quickMeal = null; go(b.dataset.go, {}, false); }
+  if (b) { state.hold = null; go(b.dataset.go, {}, false); }
 });
 
 // The screen URL waiting for sign-in, kept for the tab so single sign-on (which leaves the page) comes back to it too.
@@ -382,7 +382,6 @@ async function loginScreen(root) {
 // ---------- today ----------
 
 async function todayScreen(root) {
-  state.quickMeal = null;
   const d = await api.day(localDate());
   const bars = [['kcal', 'Calories', ''], ['carbs', 'Carbs', ' g'], ['protein', 'Protein', ' g'], ['fat', 'Fat', ' g']].map(([k, label, unit]) => {
     const text = progressText(d.totals[k], d.targets[k], d.percent[k], unit);
@@ -487,14 +486,10 @@ function saveMealBox(g, status) {
 // ---------- add ----------
 
 const pickerOf = (it, meal) => () => go('picker', { foodId: it.food_id, amount: it.amount, unit: it.unit, meal });
-// The meal to preselect in the picker or checklist: the chosen one, or undefined so the usual default applies.
-// quickMeal is set by Today's per meal buttons and lasts until Today is shown again, another tab is tapped or Meal is changed on Add; it never touches addMeal.
-const addMeal = () => (state.quickMeal != null ? state.quickMeal : state.addMeal == null ? defaultMeal() : state.addMeal);  // until picked, follows the Default Meal setting or the time of day
-const chosenMeal = () => (addMeal() === 'all' ? undefined : addMeal());
 const foodTitle = (f) => (f.brand ? f.name + ' (' + f.brand + ')' : f.name);
 
-// params.ingredient: the finder used by Create Recipe. It shows Favorites and Past Foods only. Its Meal choice starts on All and
-// is its own (it does not change the meal chosen on Add).
+// params.ingredient: the finder used by Create Recipe. It shows Favorites and Past Foods only. No list is filtered by meal (v88):
+// they are sorted with the meal of the moment first (defaultMeal), and the picker footer sets the meal a food is logged to.
 function addScreen(root, params) {
   const ing = !!(params.ingredient && state.recipe);
   const matching = ing && state.recipe.match ? state.recipe.match : null;  // finding a food for one imported ingredient
@@ -504,11 +499,6 @@ function addScreen(root, params) {
   const tabNames = ing ? [['favorites', 'Favorites'], ['recent', 'Past Foods']] : [['favorites', 'Favorites'], ['yesterday', 'Yesterday'], ['recipes', 'Recipes']];
   const tabBar = h('div', { class: 'tabs', role: 'tablist' }, tabNames.map(([k, label]) => h('button', {
     type: 'button', role: 'tab', 'data-tab': k, onclick: () => { tab = k; if (!ing) state.tab = k; q.value = ''; liveSearch.cancel(); paintTabs(); } }, label)));
-  let ingMeal = 'all';
-  const curMeal = () => (ing ? ingMeal : addMeal());
-  const mealSel = select(MEAL_FILTERS.map((m) => ({ value: m, label: MEAL_FILTER_LABELS[m] })), curMeal(), { 'aria-label': 'Meal' });
-  mealSel.addEventListener('change', () => { if (ing) ingMeal = mealSel.value; else { state.addMeal = mealSel.value; state.quickMeal = null; } if (!q.value.trim()) paintTabs(); });
-  const mealPick = h('label', { class: 'meal-pick' }, h('span', null, 'Meal'), mealSel);
   let searchSeq = 0;
   // Where the search box looks: the Default Search Source setting, then whatever is picked here for the session.
   // Claude is only asked on Search or Enter, never while typing.
@@ -627,13 +617,13 @@ function addScreen(root, params) {
     show(listBox, message('Loading...'));
     const want = tab;
     try {
-      const meal = curMeal();
-      const node = want === 'recipes' ? await recipesList(meal) : want === 'yesterday' ? await yesterdayList(meal) : await quickList(want, meal);
-      if (want === tab && meal === curMeal() && !q.value.trim()) show(listBox, node);
+      const meal = defaultMeal();  // sorts only: this meal's items come first
+      const node = want === 'recipes' ? await recipesList(meal) : want === 'yesterday' ? await yesterdayList() : await quickList(want, meal);
+      if (want === tab && !q.value.trim()) show(listBox, node);
     } catch (e) { show(listBox, message(e.message, 'error')); }
   }
 
-  // Enter Manually and Scan Barcode, Search, Source and the meal filter sit above the lists, in that order, so a long list never pushes them off screen.
+  // Enter Manually and Scan Barcode, Search and Source sit above the lists, in that order, so a long list never pushes them off screen.
   root.appendChild(h('section', { class: 'screen wide add' },
     ing ? h('div', { class: 'bar' }, h('button', { class: 'btn ghost', type: 'button', onclick: ctx.back }, 'Back')) : null,
     ing ? h('h1', null, matching ? 'Find Ingredient' : 'Add Ingredient') : null,
@@ -644,7 +634,7 @@ function addScreen(root, params) {
     h('form', { class: 'row add-search', role: 'search', onsubmit: (e) => { e.preventDefault(); liveSearch.cancel(); search(true); } },
       q, h('button', { class: 'btn', type: 'submit' }, 'Search')),
     srcPick, srcNote,
-    mealPick, tabBar, h('div', { class: 'tab-list' }, listBox)));
+    tabBar, h('div', { class: 'tab-list' }, listBox)));
   if (state.source === 'ai' && state.claude) q.value = state.claude.text;  // back from the draft: the estimate is still here, no second request
   if (matching && params.q && state.source !== 'ai') { q.value = params.q; search(true); loadAi(); }  // the ingredient's name, searched at once
   else if (state.source === 'ai') loadAi().then(paintSearch); else { paintTabs(); loadAi(); }
@@ -664,30 +654,28 @@ function paged(items, build) {
   return box;
 }
 
-// Favorites are filtered by their meal tags. Past Foods (recent) are filtered by the server: only foods logged as that meal, plus
-// foods never logged with a meal, newest first.
+// Favorites with this meal's first (sortByMeal), never filtered. Past Foods (recent): every food, newest first.
 async function quickList(kind, meal) {
-  const all = (await api.quick(kind, localDate(), meal)).items;
-  const items = kind === 'recent' ? all : filterSaved(all, meal);
-  if (!items.length) return message(emptyText(kind === 'recent' ? 'recent' : 'favorites', meal, kind === 'recent' || all.length > 0));
+  const all = (await api.quick(kind, localDate())).items;
+  const items = kind === 'recent' ? all : sortByMeal(all, meal);
+  if (!items.length) return message(emptyText(kind === 'recent' ? 'recent' : 'favorites'));
   // With "start from my last entry" off a food opens on its label serving, so the row shows that serving too.
   const useLast = state.settings.use_last !== false;
   return paged(items, (page) => h('ul', { class: 'list' }, page.map((it) => foodRow(foodTitle(it.food),
     useLast ? unitText(it.amount, it.unit) + ' - ' + fmtNum(it.kcal, 0) + ' kcal, ' + fmtNum(it.protein, 0) + ' g protein'
       : (it.food.label_text || unitText(it.food.serving_amount, it.food.serving_unit)) + ' - ' + fmtNum(it.food.kcal, 0) + ' kcal, ' + fmtNum(it.food.protein, 0) + ' g protein',
-    pickerOf({ food_id: it.food.id, amount: it.amount, unit: it.unit }, chosenMeal()), null, it.food, it.food.source))));
+    pickerOf({ food_id: it.food.id, amount: it.amount, unit: it.unit }), null, it.food, it.food.source))));
 }
 
-// With All the items are grouped under meal headings. With one meal chosen it is a plain list.
-async function yesterdayList(meal) {
-  const items = filterByMeal((await api.quick('yesterday', localDate())).items, meal);
-  if (!items.length) return message(emptyText('yesterday', meal, true));
+// Yesterday's items grouped under meal headings. Each opens with yesterday's meal preselected.
+async function yesterdayList() {
+  const items = (await api.quick('yesterday', localDate())).items;
+  if (!items.length) return message(emptyText('yesterday'));
   const row = (it) => (isRecipeLog(it)  // a recipe log is one row and is logged again as one group
     ? foodRow(it.name, recipeAmountText(it.amount, it.unit) + ' - ' + fmtNum(it.kcal, 0) + ' kcal',
-      () => go('recipelog', { groupId: it.group_id, copy: true, meal: meal === 'all' ? it.meal : meal, nav: 'add' }), null, it, null, 'Recipe')
+      () => go('recipelog', { groupId: it.group_id, copy: true, meal: it.meal, nav: 'add' }), null, it, null, 'Recipe')
     : foodRow(foodTitle(it.food), unitText(it.amount, it.unit) + ' - ' + fmtNum(it.kcal, 0) + ' kcal',
-      pickerOf({ food_id: it.food.id, amount: it.amount, unit: it.unit }, meal === 'all' ? it.meal : meal), null, it.food, it.food.source));
-  if (meal !== 'all') return paged(items, (page) => h('ul', { class: 'list' }, page.map(row)));
+      pickerOf({ food_id: it.food.id, amount: it.amount, unit: it.unit }, it.meal), null, it.food, it.food.source));
   return paged(items, (page) => h('div', null, groupByMeal(page, 'Other').map((g) => h('div', null,
     h('h2', { class: 'group' }, g.label, h('span', null, fmtNum(g.kcal, 0) + ' kcal')),
     h('ul', { class: 'list' }, g.entries.map(row))))));
@@ -696,16 +684,15 @@ async function yesterdayList(meal) {
 async function recipesList(meal) {  // my recipes and the ones shared with me; only my own get the delete button
   const [list] = await Promise.all([api.meals('all'), loadPhotoConfig()]);
   const all = list.meals;
-  const recipes = filterSaved(all, meal);
-  if (!recipes.length) return message(emptyText('recipes', meal, all.length > 0));
+  if (!all.length) return message(emptyText('recipes'));
   const rowOf = (m) => {
     const del = m.mine === false ? null : h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Delete recipe ' + m.name, onclick: async () => {
       try { if (await deleteRecipe(m, () => ctx.repaint())) await go('add', {}, true); } catch (e) { del.parentNode.appendChild(message(e.message, 'error')); }
     } }, '×');
-    const open = () => go('meal', { mealId: m.id, meal: chosenMeal() });
+    const open = () => go('meal', { mealId: m.id });
     return foodRow(m.name, [recipeSubText(m, fmtNum(m.kcal, 0)), ownerText(m)].filter(Boolean).join(' · '), open, del, null, null, null, recipeThumb(m));
   };
-  return paged(sortRecipes(recipes, 'recent'), (page) => h('ul', { class: 'list' }, page.map(rowOf)));
+  return paged(sortByMeal(sortRecipes(all, 'recent'), meal), (page) => h('ul', { class: 'list' }, page.map(rowOf)));
 }
 
 // ---------- lookup result, recipe checklist ----------
@@ -713,7 +700,7 @@ async function recipesList(meal) {  // my recipes and the ones shared with me; o
 async function lookupScreen(root, params) {
   root.appendChild(h('section', { class: 'screen' }, message('Looking up ' + params.code + '...')));
   const r = await api.barcode(params.code);
-  if (r.food) { await go('picker', state.quickMeal != null ? { foodId: r.food.id, meal: state.quickMeal } : { foodId: r.food.id }, true); return; }
+  if (r.food) { await go('picker', { foodId: r.food.id }, true); return; }
   clear(root);
   root.appendChild(h('section', { class: 'screen' }, h('h1', null, 'Not Found'),
     h('p', { class: 'sub' }, sentence(r.note) || 'No product matched ' + params.code + '.'),
