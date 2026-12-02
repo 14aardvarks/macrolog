@@ -1,7 +1,7 @@
 import { api } from './api.js';
 import { toast } from './toast.js';
 import { h, clear, field, message, show, extLink, autoSave } from './dom.js';
-import { claudeStatusLines, personalBody, personalHints, ssoView, PRICING_URL, PRICING_LINK_TEXT, PRICE_SAMPLE } from './adminutil.js';
+import { claudeStatusLines, personalBody, personalHints, ssoView, showPrices, PRICING_URL, PRICING_LINK_TEXT, PRICE_SAMPLE } from './adminutil.js';
 import { dollarText, sentence } from './util.js';
 
 let seq = 0;
@@ -51,18 +51,23 @@ export function renderClaudeSection(ai0, useGlobal) {
       key.input.placeholder = ai.personal_key_set ? 'Saved' : 'Paste your key';
       remove.hidden = !ai.personal_key_set;
       paintLines();
+      paintPrices();
       show(status, null);
       toast(okText);
       return true;
     } catch (err) { show(status, message(err.message, 'error')); return false; }
   }
+  // Price boxes only for a model without a built in price, or while a price is saved (v103).
+  const paintPrices = () => { priceBox.hidden = !showPrices(ai.personal_model_priced, ai.personal_price_in, ai.personal_price_out); };
   key.input.addEventListener('change', saveNow);  // the key saves once it is pasted and the box is left, never half typed
   [cap, model, priceIn, priceOut].forEach((f) => autoSave(f.input, saveNow));
+  const priceBox = h('div', null, priceIn, priceOut);
   paintLines();
+  paintPrices();
   return h('div', null, lines,
     h('form', { onsubmit: (e) => { e.preventDefault(); saveNow(); } }, key,
       h('p', { class: 'sub' }, 'A personal key bills your own Anthropic account and is used instead of the shared key.'),
-      cap, h('p', { class: 'sub' }, 'The model and prices apply only while your own key is in use.'), model, priceIn, priceOut,
+      cap, h('p', { class: 'sub' }, 'The model applies only while your own key is in use. Known models price themselves.'), model, priceBox,
       h('div', { class: 'row wrap' }, remove)),
     status);
 }

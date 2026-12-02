@@ -1,10 +1,10 @@
 import { api } from './api.js';
 import { toast } from './toast.js';
 import { sentence } from './util.js';
-import { h, clear, field, message, show, extLink } from './dom.js';
+import { h, clear, field, message, show, extLink, stickyActions } from './dom.js';
 import { loadPhotoConfig } from './photo.js';
 import {
-  sourceLabel, userName, userBadges, initialValue, buildChanges, SIGNIN_SPECS, CLAUDE_SPECS, FOOD_SPECS, PHOTO_SPECS, envRows, testLine, logLine, setupError,
+  sourceLabel, userName, userBadges, initialValue, buildChanges, shownSpec, ADMIN_BASIC, SIGNIN_SPECS, CLAUDE_SPECS, FOOD_SPECS, PHOTO_SPECS, envRows, testLine, logLine, setupError,
   PRICING_URL, PRICING_LINK_TEXT,
 } from './adminutil.js';
 
@@ -73,37 +73,37 @@ function configField(spec, item, extra) {
   return { el, state: st, control };
 }
 
-// A section with its fields and one Save button. onSaved(cfg) repaints with fresh data.
-function configSection(title, specs, cfg, note, opts) {
-  const o = opts || {};
+// Every config field of the page in one form with one Save (v103). field(key) builds (once) and returns that setting's node, or
+// null when it is not shown (adminutil.js shownSpec), so sections can place their fields anywhere. onSaved(cfg, text) repaints.
+function configForm(cfg, onSaved) {
   const status = h('div', { 'aria-live': 'polite' });
+  const specs = [...SIGNIN_SPECS, ...CLAUDE_SPECS, ...FOOD_SPECS, ...PHOTO_SPECS];
   const fields = {};
-  const nodes = specs.map((spec) => {
-    const f = configField(spec, cfg.settings[spec.key], o.extra && o.extra[spec.key]);
-    fields[spec.key] = f;
-    return f.el;
-  });
-  const save = async (e) => {
-    e.preventDefault();
+  const field = (key) => {
+    const spec = specs.find((x) => x.key === key);
+    if (!spec || !shownSpec(spec, cfg)) return null;
+    if (!fields[key]) fields[key] = configField(spec, cfg.settings[key]);
+    return fields[key].el;
+  };
+  const save = async () => {
     const states = {};
     for (const k of Object.keys(fields)) states[k] = fields[k].state;
-    const r = buildChanges(specs, cfg.settings, states);
+    const r = buildChanges(specs.filter((x) => fields[x.key]), cfg.settings, states);
     if (r.error) { show(status, message(r.error, 'error')); return; }
     if (!Object.keys(r.changes).length) { show(status, null); toast('Nothing to change.'); return; }
     try {
       const next = await api.adminSaveConfig(r.changes);
       changed();
-      o.onSaved(next, 'Saved.');
+      if ('allow_photos' in r.changes || 'photo_max_mb' in r.changes) loadPhotoConfig(true);
+      onSaved(next, 'Saved.');
     } catch (err) { show(status, message(err.message, 'error')); }
   };
-  if (note) toast(note);
-  return { fields, status, el: h('form', { class: 'admin-form', onsubmit: save }, nodes, o.after || null, status,
-    h('button', { class: 'btn primary', type: 'submit' }, 'Save')) };
+  return { field, fields, save, status };
 }
 
 // ---------- sections ----------
 
-function signInSection(cfg, note, onSaved) {
+function signInSection(cfg, form) {
   const uri = cfg.oidc_redirect_uri;
   const copyStatus = h('span', { class: 'src', 'aria-live': 'polite' });
   const copy = uri ? h('button', { class: 'btn', type: 'button', onclick: async () => {
@@ -113,18 +113,18 @@ function signInSection(cfg, note, onSaved) {
     h('h3', null, 'Redirect URI'),
     uri ? h('div', { class: 'row wrap' }, h('code', { class: 'uri' }, uri), copy, copyStatus) : null,
     cfg.oidc_redirect_uri_warning ? message(cfg.oidc_redirect_uri_warning, 'error') : null,
-    h('p', { class: 'sub' }, 'Paste this into authentik. In authentik:'),
+    h('p', { class: 'sub' }, 'Paste this into authentik. In authentik do the following.'),
     h('ul', { class: 'checklist' }, cfg.authentik_checklist.map((t) => h('li', null, sentence(t)))));
   const testOut = h('div', { 'aria-live': 'polite' });
   const lastTest = h('p', { class: 'src' }, testLine(cfg.oidc_test));
-  const section = configSection('Sign-in', SIGNIN_SPECS, cfg, note, { onSaved });
+  const nodes = SIGNIN_SPECS.map((sp) => form.field(sp.key));
   const test = h('button', { class: 'btn', type: 'button', onclick: async (e) => {
     const b = e.currentTarget;
     b.disabled = true;
     show(testOut, message('Testing...'));
     try {
       const body = {};
-      const iss = section.fields.oidc_issuer, cid = section.fields.oidc_client_id;
+      const iss = form.fields.oidc_issuer, cid = form.fields.oidc_client_id;
       if (!iss.state.revert && iss.state.value.trim()) body.issuer = iss.state.value.trim();
       if (!cid.state.revert && cid.state.value.trim()) body.client_id = cid.state.value.trim();
       const r = await api.adminTestOidc(body);
@@ -134,27 +134,9 @@ function signInSection(cfg, note, onSaved) {
     } catch (err) { show(testOut, message(err.message, 'error')); }
     b.disabled = false;
   } }, 'Test Connection');
-  return h('section', { class: 'admin-sec' }, h('h2', null, 'Sign-in'),
+  return h('section', { class: 'admin-sec' }, h('h2', null, 'Sign-In'),
     h('p', { class: 'sub' }, 'Local password sign-in and single sign-on (OpenID Connect).'),
-    section.el, h('h3', null, 'Test'), h('div', { class: 'row wrap' }, test), testOut, lastTest, redirect);
-}
-
-function claudeSection(cfg, note, onSaved) {
-  const s = configSection('Claude', CLAUDE_SPECS, cfg, note, { onSaved });
-  return h('section', { class: 'admin-sec' }, h('h2', null, 'Claude'),
-    h('p', { class: 'sub' }, 'The shared key and limit are used by everyone who has the shared key turned on.'), s.el);
-}
-
-function foodSection(cfg, note, onSaved) {
-  const s = configSection('Food Data', FOOD_SPECS, cfg, note, { onSaved });
-  return h('section', { class: 'admin-sec' }, h('h2', null, 'Food Data'),
-    h('p', { class: 'sub' }, 'DEMO_KEY is rate limited. Get a free key at api.data.gov.'), s.el);
-}
-
-function photoAdminSection(cfg, note, onSaved) {
-  const s = configSection('Photos', PHOTO_SPECS, cfg, note, { onSaved: (next, text) => { loadPhotoConfig(true); onSaved(next, text); } });
-  return h('section', { class: 'admin-sec' }, h('h2', null, 'Photos'),
-    h('p', { class: 'sub' }, 'Photos are files in the photos folder next to the database, so back up that folder too.'), s.el);
+    nodes, h('h3', null, 'Test'), h('div', { class: 'row wrap' }, test), testOut, lastTest, redirect);
 }
 
 function serverSection(cfg) {
@@ -191,7 +173,7 @@ function userRow(u, me, onChange) {
     const email = field('Email', { value: user.email || '', type: 'text', inputmode: 'email', autocomplete: 'off', autocapitalize: 'none' });
     const profile = h('form', { onsubmit: (e) => { e.preventDefault(); patch({ display_name: name.input.value, email: email.input.value }, 'Saved.', status); } },
       name, email, h('button', { class: 'btn', type: 'submit' }, 'Save Name and Email'));
-    const pw = field('New password', { type: 'password', autocomplete: 'new-password', minlength: '8' });
+    const pw = field('New Password', { type: 'password', autocomplete: 'new-password', minlength: '8' });
     const reset = h('form', { onsubmit: (e) => {
       e.preventDefault();
       const bad = setupError('x', pw.input.value);
@@ -284,21 +266,37 @@ export async function renderAdmin(root, ctx) {
   if (!me.is_admin) { ctx.go('today', {}, true); return; }  // not mine: Today, as for any route I may not open
   const cfg0 = await api.adminConfig();
   const cfgBox = h('div');
-  // Rebuilds the config sections from fresh data. `where` says which one gets the note.
-  function paint(cfg, where, note) {
-    const repaint = (name) => (next, text) => paint(next, name, text);
+  const advOpen = { v: false };
+  // Rebuilds the config parts from fresh data (after Save). In view: the shared Claude key and limit, the USDA key and Allow Photos.
+  // One Advanced fold holds Sign-In, the rest of Claude, Max Photo Size and Server Info. One Save Changes, sticky at the bottom.
+  function paint(cfg, note) {
     clear(cfgBox);
-    cfgBox.appendChild(signInSection(cfg, where === 'signin' ? note : '', repaint('signin')));
-    cfgBox.appendChild(claudeSection(cfg, where === 'claude' ? note : '', repaint('claude')));
-    cfgBox.appendChild(foodSection(cfg, where === 'food' ? note : '', repaint('food')));
-    cfgBox.appendChild(photoAdminSection(cfg, where === 'photos' ? note : '', repaint('photos')));
-    cfgBox.appendChild(serverSection(cfg));
+    const form = configForm(cfg, (next, text) => paint(next, text));
+    const pick = (specs, basic) => specs.filter((sp) => ADMIN_BASIC.includes(sp.key) === basic).map((sp) => form.field(sp.key));
+    const basic = h('div', null,
+      h('section', { class: 'admin-sec' }, h('h2', null, 'Claude'),
+        h('p', { class: 'sub' }, 'The shared key and limit are used by everyone who has the shared key turned on.'), pick(CLAUDE_SPECS, true)),
+      h('section', { class: 'admin-sec' }, h('h2', null, 'Food Data'),
+        h('p', { class: 'sub' }, 'DEMO_KEY is rate limited. Get a free key at api.data.gov.'), pick(FOOD_SPECS, true)),
+      h('section', { class: 'admin-sec' }, h('h2', null, 'Photos'),
+        h('p', { class: 'sub' }, 'Photos are files in the photos folder next to the database, so back up that folder too.'), pick(PHOTO_SPECS, true)));
+    const adv = h('details', { class: 'advanced', open: advOpen.v || null, ontoggle: (e) => { advOpen.v = e.currentTarget.open; } },
+      h('summary', null, 'Advanced'),
+      h('div', { class: 'adv-body' },
+        signInSection(cfg, form),
+        h('section', { class: 'admin-sec' }, h('h2', null, 'Claude Model and Features'), pick(CLAUDE_SPECS, false)),
+        h('section', { class: 'admin-sec' }, h('h2', null, 'Photo Size'), pick(PHOTO_SPECS, false)),
+        serverSection(cfg)));
+    const btn = h('button', { class: 'btn primary', type: 'submit' }, 'Save Changes');
+    cfgBox.appendChild(h('form', { class: 'admin-form', onsubmit: (e) => { e.preventDefault(); form.save(); } }, basic, adv,
+      stickyActions(form.status, null, btn)));
+    if (note) toast(note);
   }
   paint(cfg0);
   const users = usersSection(me);
   const activity = activitySection();
-  // Sections in order: Users, Sign-in, Claude, Food data, Photos, Server info, Activity.
+  // Order: Users, Activity, then the settings: Claude, Food Data, Photos, Advanced, and the sticky Save Changes.
   root.appendChild(h('section', { class: 'screen admin' },
     h('div', { class: 'bar' }, h('button', { class: 'btn ghost', type: 'button', onclick: ctx.back }, 'Back')),
-    h('h1', null, 'Admin'), users, cfgBox, activity));
+    h('h1', null, 'Admin'), users, activity, cfgBox));
 }

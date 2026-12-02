@@ -1078,8 +1078,8 @@ export const MICROS = [
 ];
 
 // What the screens show before /api/settings/display answers. Matches the server defaults.
-export const DEFAULT_DISPLAY = { show_macros: true, show_micros: true, show_split: true, show_macro_bar: true, show_table: true,
-  micros_open: false, micros_shown: MICROS.map((m) => m.key), today_view: 'list', recipe_owner: 'mine', refresh_mode: 'search', refresh_mode_set: false };
+export const DEFAULT_DISPLAY = { show_macros: true, show_micros: true, show_split: true,
+  micros_open: false, micros_shown: MICROS.map((m) => m.key), today_view: 'list', recipe_owner: 'mine' };
 
 // The nutrients to list, in order. Empty when the section is switched off.
 export function shownMicros(display) {
@@ -1109,6 +1109,15 @@ export function microNote(m) {
 // A limit that is passed gets the warning color. Reaching a goal never does.
 export function microOver(m) { return m.kind === 'limit' && m.total != null && Number(m.total) > Number(m.target); }
 
+// One nutrient box in Settings (v103): blank hides it ({ hide: true }), a number above 0 and at most 100000 is its target ({ target }),
+// anything else is { error: true } and saves nothing.
+export function microBox(text) {
+  const t = String(text == null ? '' : text).trim();
+  if (!t) return { hide: true };
+  const v = parseDecimal(t);
+  return v > 0 && v <= 100000 ? { target: v } : { error: true };
+}
+
 // Toggle one nutrient in the shown list, keeping the fixed order.
 export function toggleMicro(shown, key) {
   const set = new Set(shown || []);
@@ -1116,7 +1125,7 @@ export function toggleMicro(shown, key) {
   return MICROS.map((m) => m.key).filter((k) => set.has(k));
 }
 
-// ---------- Saved screen search and meal filter ----------
+// ---------- My Foods (was Saved) search and meal filter ----------
 
 export const SAVED_FILTERS = [...MEAL_FILTERS, 'untagged'];
 export const SAVED_FILTER_LABELS = { ...MEAL_FILTER_LABELS, untagged: 'Untagged' };
@@ -1327,12 +1336,8 @@ export const CLAUDE_CAP_NOTE = sentence('Monthly Claude limit reached, so Claude
 
 // ---------- Refresh Nutrients mode ----------
 // Every refresh run is Search Only (source lookups, free, never calls Claude) or Search Then Claude (source first, then Claude fills
-// what is still blank). Chosen in Settings, Display as display.refresh_mode (same values as core.REFRESH_MODES) and used by every Refresh
-// button. display.refresh_mode_set says the user picked it; until then Search Only is the default and Full Claude Use makes Search Then
-// Claude the default, so an explicit Search Only holds under Full Claude Use.
-export const REFRESH_MODES = [{ value: 'search', label: 'Search Only' }, { value: 'search_claude', label: 'Search Then Claude' }];
-export const refreshMode = (v) => (REFRESH_MODES.some((o) => o.value === v) ? v : 'search');
-
+// what is still blank). Since v103 Full Claude Use alone decides: on is Search Then Claude, off is Search Only. The old Refresh
+// Nutrients choice (display.refresh_mode, refresh_mode_set) is still stored by the server and no longer read.
 export const REFRESH_NO_KEY = sentence('No Claude key is set up');
 export const REFRESH_SWITCH = sentence('The administrator turned Claude lookups off');
 export const REFRESH_CAPPED = sentence('Monthly Claude limit reached');
@@ -1345,24 +1350,16 @@ export function refreshClaudeReason(st) {
   return '';
 }
 
-// The mode a run uses. setting: saved display.refresh_mode, picked: display.refresh_mode_set, full: Full Claude Use, st: /api/ai/status.
-// wanted: the effective choice (what Settings shows). value: what the run does (Search Only whenever Claude is not available).
-// reason: why Search Then Claude cannot be used. forced: Full Claude Use made Search Then Claude the default (nothing was picked).
-export function resolveRefreshMode(setting, picked, full, st) {
+// The mode a run uses. full: Full Claude Use, st: /api/ai/status. wanted: what Full Claude Use asks for. value: what the run does
+// (Search Only whenever Claude is not available). reason: why Search Then Claude cannot be used.
+export function resolveRefreshMode(full, st) {
   const reason = refreshClaudeReason(st);
-  const forced = !picked && full === true;
-  const wanted = picked ? refreshMode(setting) : (full === true ? 'search_claude' : 'search');
-  return { wanted, value: wanted === 'search_claude' && !reason ? 'search_claude' : 'search', reason, forced };
+  const wanted = full === true ? 'search_claude' : 'search';
+  return { wanted, value: wanted === 'search_claude' && !reason ? 'search_claude' : 'search', reason };
 }
 
 // The quiet note when Search Then Claude was chosen but a run fell back to Search Only. Names the reason.
 export const refreshFallbackNote = (reason) => sentence('Search Then Claude is not available, so Search Only ran') + ' ' + reason;
-
-// The line under the choice. States both defaults.
-export function refreshModeHint(full) {
-  return sentence('Search Only is free and never uses Claude') + ' ' + sentence('Search Then Claude asks Claude to fill what is still blank, as estimates') + ' '
-    + sentence(full ? 'Full Claude Use is on, so Search Then Claude is the default' : 'Search Only is the default, and Full Claude Use makes Search Then Claude the default');
-}
 
 // Search Then Claude with a status in hand: 'off' (no key or switch, silent), 'cap' (one quiet note) or 'run'.
 export function refreshClaudePlan(settings, st) {

@@ -119,6 +119,7 @@ def test_action_costs_from_tokens_with_sample_prices():
 
 
 def test_status_uses_set_prices_and_micros_estimate(env, monkeypatch):
+    monkeypatch.setenv("AI_MODEL", "claude-x")  # no built in price
     st = env["a"].get("/api/ai/status").json()
     assert st["action_costs"]["sample"] is True and st["est_cost_label"] is None
     monkeypatch.setenv("AI_PRICE_IN_PER_MTOK", "1")

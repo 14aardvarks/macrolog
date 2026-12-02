@@ -11,9 +11,15 @@ export const PRICING_URL = 'https://platform.claude.com/docs/en/about-claude/pri
 export const PRICING_LINK_TEXT = 'Anthropic Pricing Page';
 export const PRICE_SAMPLE = { in: '0.10', out: '0.50' };  // sample for DEFAULT_MODEL, shown as placeholders and in hints
 
-// Hint for a price box. Cost needs both prices (ai.prices), so an empty box means no cost is shown.
+// Hint for a price box (v103). Known models have a built in price (ai.MODEL_PRICES), so the boxes show only for a model without one,
+// or when a price is already saved. Cost needs both prices.
 function priceHint(which) {
-  return sentence('USD per million tokens. Sample for ' + DEFAULT_MODEL + ' is ' + PRICE_SAMPLE[which] + '. Empty by default, so no cost is shown unless both prices are set');
+  return sentence('USD per million tokens. Empty by default, which uses the built in price of a known model. Set both for a model without one, so cost can show. Sample for ' + DEFAULT_MODEL + ' is ' + PRICE_SAMPLE[which]);
+}
+
+// Whether price boxes show: the model has no built in price, or a price is saved (so it can be cleared). priced: the model is known.
+export function showPrices(priced, priceIn, priceOut) {
+  return priced === false || (priceIn != null && priceIn !== '') || (priceOut != null && priceOut !== '');
 }
 
 const SOURCE_LABELS = { database: 'Saved here', environment: 'From environment', default: 'Default' };
@@ -163,30 +169,46 @@ export function buildChanges(specs, items, states) {
   return { changes };
 }
 
+// Which admin fields show (v103). whenSet: a rarely changed field (SSO button name, groups claim) shows only once it holds a value other
+// than its default, so it can still be changed or reset; else .env sets it. prices: the price boxes show per showPrices.
+// cfg: GET /api/admin/config.
+export function shownSpec(spec, cfg) {
+  const item = (cfg.settings || {})[spec.key] || {};
+  if (spec.whenSet) return item.source != null && item.source !== 'default';
+  if (spec.prices) {
+    const s = cfg.settings || {};
+    const v = (k) => (s[k] ? s[k].value : null);
+    return showPrices(cfg.model_priced, v('ai_price_in_per_mtok'), v('ai_price_out_per_mtok'));
+  }
+  return true;
+}
+// Fields in view on Admin without opening Advanced (v103): the shared key and its limit, the USDA key and Allow Photos.
+export const ADMIN_BASIC = ['ai_global_key', 'ai_monthly_cap', 'fdc_api_key', 'allow_photos'];
+
 export const SIGNIN_SPECS = [
-  { key: 'local_login', kind: 'bool', label: 'Password sign-in' },
-  { key: 'oidc_allow_signup', kind: 'bool', label: 'Create accounts on first SSO sign-in',
+  { key: 'local_login', kind: 'bool', label: 'Password Sign-In' },
+  { key: 'oidc_allow_signup', kind: 'bool', label: 'Create Accounts on First SSO Sign-In',
     hint: 'Anyone who can sign in to the authentik application gets an account. Restrict access with application bindings in authentik.' },
-  { key: 'oidc_name', kind: 'text', label: 'Button name' },
+  { key: 'oidc_name', kind: 'text', label: 'Button Name', whenSet: true },
   { key: 'oidc_issuer', kind: 'text', label: 'Issuer URL' },
   { key: 'oidc_client_id', kind: 'text', label: 'Client ID' },
-  { key: 'oidc_client_secret', kind: 'secret', label: 'Client secret' },
-  { key: 'oidc_admin_group', kind: 'text', label: 'Admin group',
+  { key: 'oidc_client_secret', kind: 'secret', label: 'Client Secret' },
+  { key: 'oidc_admin_group', kind: 'text', label: 'Admin Group',
     hint: 'Members of this authentik group become Macrolog admins, for example admin. Leave empty to manage admins manually.' },
-  { key: 'oidc_user_group', kind: 'text', label: 'Allowed user group',
+  { key: 'oidc_user_group', kind: 'text', label: 'Allowed User Group',
     hint: 'Only members of this group (or the admin group) can sign in with SSO, for example user. Leave empty to allow everyone who can sign in to the authentik application.' },
-  { key: 'oidc_groups_claim', kind: 'text', label: 'Groups claim' },
+  { key: 'oidc_groups_claim', kind: 'text', label: 'Groups Claim', whenSet: true },
 ];
 export const CLAUDE_SPECS = [
-  { key: 'ai_global_key', kind: 'secret', label: 'Shared Claude key',
+  { key: 'ai_global_key', kind: 'secret', label: 'Shared Claude Key',
     hint: 'Your Anthropic API key, shared by everyone on this server who has not set their own. Create one at console.anthropic.com. Empty by default, so Claude is off until a key is set. Stored encrypted and never shown again.' },
   { key: 'ai_model', kind: 'text', label: 'Model',
     hint: 'The Claude model used for label reading, typed lookups and recipe parsing. Empty by default, which uses ' + DEFAULT_MODEL + ', the cheapest option and fine for these jobs.' },
-  { key: 'ai_monthly_cap', kind: 'int', label: 'Monthly request limit',
+  { key: 'ai_monthly_cap', kind: 'int', label: 'Monthly Request Limit',
     hint: 'The most Claude requests everyone on the shared key can make per calendar month. 100 by default. Set 0 to turn shared use off.' },
-  { key: 'ai_price_in_per_mtok', kind: 'price', label: 'Input Price (USD per Million Tokens)', placeholder: PRICE_SAMPLE.in, link: true,
+  { key: 'ai_price_in_per_mtok', kind: 'price', label: 'Input Price (USD per Million Tokens)', placeholder: PRICE_SAMPLE.in, link: true, prices: true,
     hint: priceHint('in') },
-  { key: 'ai_price_out_per_mtok', kind: 'price', label: 'Output Price (USD per Million Tokens)', placeholder: PRICE_SAMPLE.out, link: true,
+  { key: 'ai_price_out_per_mtok', kind: 'price', label: 'Output Price (USD per Million Tokens)', placeholder: PRICE_SAMPLE.out, link: true, prices: true,
     hint: priceHint('out') },
   { key: 'ai_allow_label', kind: 'bool', label: 'Allow Claude Photo Label Reading',
     hint: 'On by default. Turn off to hide Ask Claude for nutrition label photos and refuse those requests for everyone.' },
@@ -206,7 +228,7 @@ export const PHOTO_SPECS = [
     hint: '5 by default, from 1 to 20. The largest photo upload accepted. Photos are resized to 1600 pixels and saved as JPEG.' },
 ];
 export const FOOD_SPECS = [
-  { key: 'fdc_api_key', kind: 'secret', label: 'USDA API key',
+  { key: 'fdc_api_key', kind: 'secret', label: 'USDA API Key',
     hint: 'Without your own key, the shared demo key allows only 30 lookups per hour and 50 per day, for everyone on this server together. A free personal key allows 1,000 per hour. Get one at fdc.nal.usda.gov/api-key-signup.html, enter your email, and the key arrives by email within minutes. Foods already saved here never use a lookup again.' },
 ];
 

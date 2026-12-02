@@ -19,7 +19,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException
 from joserfc.errors import JoseError
 from joserfc.jwk import KeySet
 
-from . import auth, config, db, deps
+from . import ai, auth, config, db, deps
 
 log = logging.getLogger("macrolog.admin")
 
@@ -270,7 +270,9 @@ def config_view(c: sqlite3.Connection) -> dict:
     redirect = auth.redirect_uri() if auth.public_url() else None
     return {"settings": settings, "environment": _environment(), "oidc_test": rec, "warnings": _warnings(settings),
             "oidc_redirect_uri": redirect, "oidc_redirect_uri_warning": None if redirect else REDIRECT_WARNING,
-            "authentik_checklist": list(AUTHENTIK_CHECKLIST)}
+            "authentik_checklist": list(AUTHENTIK_CHECKLIST),
+            # v103: the server's model has a built in price, so Admin hides the price boxes unless a price is already saved
+            "model_priced": ai.model_prices(ai.model()) is not None}
 
 
 @router.get("/config")

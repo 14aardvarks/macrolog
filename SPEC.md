@@ -501,7 +501,7 @@ Screens: Login, Today, Add, Recipes, Picker, Claude fallback, Settings. Bottom n
   sends at once; errors inline; v67), then a review
   screen (name, servings, ingredient rows with amount, unit, name and note, add and remove, Steps, meal tag chips, Save and Continue, Rerun With Notes, Cancel;
   a URL import shows "Source example.com" and sends source_url). The input screen has a Note For Claude box (optional, 500 characters, hint and examples: amounts are in grams, ignore the sauce, split into two recipes), `noteCheck` mirrors the server.
-  Rerun With Notes (v75, issue #46; only on a result Claude read, draft.claude): opens the import screen again (history entry params.rerun, no URL of its own) titled Rerun With Notes, with the pasted text, the chosen photos (flow.input.files), the web address and the previous note still filled in, on the source Claude read (draft.source). Read With Claude sends the same request as a normal import with the note (same cost notice or Full Claude Use line, confirm rule, monthly cap and key; no extra confirm), checked before the notice. ctx.flow.draft is replaced only by a successful read (`claudeRead` returns a draft or an error), then ctx.back() shows the new review; Back, Cancel or a failed read (error inline on the input screen) leave the previous review exactly as it was, edits included. Split Lines Without Claude is hidden there. Nothing is saved before Save and Continue. meals.source_url (TEXT, null = none; added in place by core.init) is
+  Rerun With Notes (v75, issue #46; only on a result Claude read, draft.claude): opens the import screen again (history entry params.rerun, no URL of its own) titled Rerun With Notes, with the pasted text, the chosen photos (flow.input.files), the web address and the previous note still filled in, on the source Claude read (draft.source). Read With Claude sends the same request as a normal import with the note (no cost notice and no confirm since v84; the same monthly cap and key), checked before the notice. ctx.flow.draft is replaced only by a successful read (`claudeRead` returns a draft or an error), then ctx.back() shows the new review; Back, Cancel or a failed read (error inline on the input screen) leave the previous review exactly as it was, edits included. Split Lines Without Claude is hidden there. Nothing is saved before Save and Continue. meals.source_url (TEXT, null = none; added in place by core.init) is
   validated by core.clean_source_url on POST /api/meals/import, returned by meal_dict and copied by Duplicate. The recipe screen shows it
   under the per serving line as recipeflow.js `sourceNode`: a link (target _blank, rel noopener noreferrer, the site name as text,
   "opens in a new tab" in its label) only for http and https addresses (recipeimport.js `sourceLink`).
@@ -1566,3 +1566,42 @@ GET    /api/photos/{name}  -> image/jpeg, Cache-Control "private, max-age=315360
   `switchRow`; micros.js `displaySection` is split into `displaySwitches`, `microChips`, `searchSourceField`, `refreshModeField` and
   `microTargets(list, save, status)`. Server unchanged.
 - Tests: tests/ui/format.test.mjs, estimatedweight.test.mjs, settings.test.mjs. Shell cache macrolog-shell-v102 (js/settings.js added).
+
+## Settings and Admin Trim, Part Two (v103, simplification phase 3, shell audit P7 to P11, P18, P20)
+- Nutrients (P7): one box per micronutrient, its target, and the box also says whether it shows. Blank hides the nutrient on Today, the
+  table and the picker (display.micros_shown without it); a number above 0 and at most 100000 saves the target (PUT /api/goals/micros,
+  that key only) and shows it again. A hidden nutrient's box is empty with the placeholder Hidden; its stored target is kept. util.js
+  `microBox(text)` gives { hide }, { target } or { error }. The nine show chips and "Micro Nutrients to Show" are gone. Server
+  unchanged: micros_shown is still stored by PUT /api/settings/display, and the Micro Nutrients Section switch stays.
+- Refresh Nutrients follows Full Claude Use (P8): on is Search Then Claude, off is Search Only. The Refresh Nutrients select, its hint
+  and the "not available" line are gone; util.js REFRESH_MODES, `refreshMode` and `refreshModeHint` are removed and
+  `resolveRefreshMode(full, st)` takes two arguments. A run that wants Claude and cannot use it is Search Only, silent except one note at
+  the monthly cap. refresh.js `useSettings(get)` takes only the settings. The server still stores and answers refresh_mode and
+  refresh_mode_set, which nothing reads. A user who had picked Search Then Claude with Full Claude Use off now gets Search Only, and a
+  picked Search Only under Full Claude Use now asks Claude.
+- Claude prices are automatic (P9). ai.py MODEL_PRICES holds base input and output USD per million tokens for the current Claude models
+  from Anthropic's pricing page (checked 2026-12-02); `model_prices(name)` matches an id with or without a date or -latest suffix.
+  `prices()` uses the admin prices when both are set, else the server model's built in price; `prices_for` on a personal key uses the
+  personal prices when both are set, else the built in price of the personal model (or the server model). /api/ai/status adds
+  `personal_model_priced`; GET /api/admin/config adds `model_priced`. Price boxes show (adminutil.js `showPrices`) only for a model
+  without a built in price, or while a price is saved so it can be cleared, in Settings and in Admin. Their hint says so.
+- Today Display switches go from 5 to 3 (P11): Macro Nutrients Bars, Micro Nutrients Section, Calorie Split Chart (micros.js
+  TODAY_SWITCHES). The macro balance bar always shows (Add rows, Today, the picker, the recipe log), and the Show as Table link on Today
+  is the List or Table choice. Stored show_macro_bar and show_table values are kept by the server and ignored.
+- Admin (P10): Users, Activity, then the settings in one form with one sticky Save Changes (dom.js `stickyActions`; was four Save
+  buttons). In view: Shared Claude Key, Monthly Request Limit, USDA API Key, Allow Photos (adminutil.js ADMIN_BASIC). One Advanced fold
+  holds Sign-In (fields, Test Connection, redirect URI), Claude Model and Features (model, prices when shown, the four Allow switches,
+  the page size limit), Photo Size and Server Info. Button Name and Groups Claim (`whenSet`) show only once they hold a value other than
+  the default, so .env still sets them and a saved value stays editable (adminutil.js `shownSpec`). 18 of the 22 settings show by
+  default (20 for a model without a built in price). Use Default, Undo and Clear per field are unchanged.
+- Naming (P18): Settings and Admin labels are Title Case (Password Sign-In, Client Secret, Admin Group, Allowed User Group, Groups
+  Claim, Button Name, Shared Claude Key, Monthly Request Limit, USDA API Key, New Password, Single Sign-On, Sign-In). Saved is My Foods
+  everywhere it is named. Guide bullets follow (Advanced, Save Changes, Full Claude Use and Refresh Nutrients, built in prices); the
+  stale "You can turn the question off in Settings." bullet is gone.
+- Refresh Nutrients in fewer places: Settings no longer has Refresh All Logged Foods. My Foods' Refresh All Missing covers My Foods'
+  own foods and every food ever logged (GET /api/foods/missing-nutrients with no day), through refresh.js `refreshLoggedControl`.
+  Left: the picker, Edit Food, Today's Micro Nutrients and My Foods.
+- Settings load (P20): only GET /api/goals up front (Full Claude Use and Open Admin use the settings and user loaded at sign-in). The
+  Advanced fold fetches settings, ai status, me, auth config, micro goals and display the first time it opens (ctx.user added).
+- Tests: tests/ui/settings.test.mjs, refreshmode.test.mjs, claudesettings.test.mjs, guide.test.mjs, tests/test_ai.py,
+  test_ai_personal.py, test_ai_keys.py, test_admin.py, test_full_claude.py. Shell cache macrolog-shell-v103.

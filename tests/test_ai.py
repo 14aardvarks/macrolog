@@ -77,9 +77,10 @@ def test_status(env, monkeypatch):
         monkeypatch.delenv(k, raising=False)
     r = env["client"].get("/api/ai/status")
     body = r.json()
-    assert body.pop("action_costs")["sample"] is True  # no price set: the Full Claude Use table uses the sample prices
+    assert body.pop("action_costs")["sample"] is False  # v103: claude-haiku-5-5 has a built in price
+    assert body.pop("est_cost_label") > 0
     assert body == {"enabled": True, "used_this_month": 0, "cap": 100, "remaining": 100, "model": "claude-haiku-5-5",
-                        "price_known": False, "est_cost_label": None, "cost_this_month": None,
+                        "price_known": True, "cost_this_month": 0, "personal_model_priced": True,
                         "key_source": "global", "personal_key_set": False, "personal_key_unreadable": False,
                         "can_use_global": True, "personal_cap": 100, "personal_used_this_month": 0,
                         "server_model": "claude-haiku-5-5", "personal_model": "", "personal_price_in": None,
@@ -149,6 +150,7 @@ def test_cost_ignores_other_months(env, priced):
 
 
 def test_price_unknown_gives_null_costs(env, monkeypatch):
+    monkeypatch.setenv("AI_MODEL", "claude-x")  # not in the built in table
     monkeypatch.delenv("AI_PRICE_OUT_PER_MTOK", raising=False)
     monkeypatch.setenv("AI_PRICE_IN_PER_MTOK", "1")  # one of two is not enough
     post(env)
@@ -161,7 +163,21 @@ def test_price_unknown_gives_null_costs(env, monkeypatch):
 def test_bad_price_env_is_unknown(env, monkeypatch, bad):
     monkeypatch.setenv("AI_PRICE_IN_PER_MTOK", bad)
     monkeypatch.setenv("AI_PRICE_OUT_PER_MTOK", "5")
+    monkeypatch.setenv("AI_MODEL", "claude-x")
     assert ai.prices() is None
+
+
+def test_built_in_prices_for_known_models(monkeypatch):
+    for k in ("AI_PRICE_IN_PER_MTOK", "AI_PRICE_OUT_PER_MTOK", "AI_MODEL"):
+        monkeypatch.delenv(k, raising=False)
+    assert ai.model_prices("claude-haiku-5-5") == (0.10, 0.50)
+    assert ai.model_prices("claude-haiku-4-5-20251001") == (1, 5)
+    assert ai.model_prices(" Claude-Opus-5 ") == (5, 25) and ai.model_prices("claude-opus-5-5") == (4, 20)
+    assert ai.model_prices("claude-x") is None and ai.model_prices("") is None
+    assert ai.prices() == (0.10, 0.50)  # the default model
+    monkeypatch.setenv("AI_PRICE_IN_PER_MTOK", "1")
+    monkeypatch.setenv("AI_PRICE_OUT_PER_MTOK", "5")
+    assert ai.prices() == (1, 5)  # a set price wins
 
 
 def test_label_response_has_actual_cost(env, priced):

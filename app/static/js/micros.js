@@ -1,5 +1,5 @@
 import { h, field, select, switchRow, autoSave, message, show } from './dom.js';
-import { SEARCH_SOURCES, searchSource, MICROS, shownMicros, microValue, microText, microNote, barWidth, barState, toggleMicro, parseDecimal, fmtAmount, REFRESH_MODES, refreshModeHint, resolveRefreshMode } from './util.js';
+import { SEARCH_SOURCES, searchSource, MICROS, shownMicros, microValue, microText, microNote, barWidth, barState, toggleMicro, fmtAmount, microBox } from './util.js';
 
 let seq = 0;
 
@@ -54,27 +54,13 @@ export function microGrid(display, onToggle) {
   };
 }
 
-// ---------- Settings, Advanced (v101): each control saves on its own, with the shared toast ----------
+// ---------- Settings, Advanced (v102, v103): each control saves on its own, with the shared toast ----------
 
-// The Today switches. save(patch) stores them and resolves the new display settings.
+// The three Today switches (v103: Macro Balance Bar on Foods and Table View on Today are gone; the bar always shows and the Show as
+// Table link on Today is the view choice). save(patch) stores them and resolves the new display settings.
+export const TODAY_SWITCHES = [['show_macros', 'Macro Nutrients Bars'], ['show_micros', 'Micro Nutrients Section'], ['show_split', 'Calorie Split Chart']];
 export function displaySwitches(display, save) {
-  const flags = [['show_macros', 'Macro Nutrients Bars'], ['show_micros', 'Micro Nutrients Section'],
-    ['show_split', 'Calorie Split Chart'], ['show_macro_bar', 'Macro Balance Bar on Foods'], ['show_table', 'Table View on Today']];
-  return flags.map(([k, label]) => switchRow('disp-' + k, label, display[k] !== false, (on) => save({ [k]: on })));
-}
-
-// Which nutrients show (chips). save(patch) resolves the new display settings.
-export function microChips(display, save) {
-  let shown = display.micros_shown.slice();
-  return h('div', null, h('p', { class: 'field-cap' }, 'Micro Nutrients to Show'),
-    h('div', { class: 'chips', role: 'group', 'aria-label': 'Micro Nutrients to Show' }, MICROS.map((m) => {
-      const chip = h('button', { class: 'chip', type: 'button', 'aria-pressed': shown.includes(m.key) ? 'true' : 'false', onclick: async () => {
-        const next = toggleMicro(shown, m.key);
-        chip.setAttribute('aria-pressed', next.includes(m.key) ? 'true' : 'false');
-        try { shown = (await save({ micros_shown: next })).micros_shown; } catch (e) { chip.setAttribute('aria-pressed', shown.includes(m.key) ? 'true' : 'false'); }
-      } }, m.label);
-      return chip;
-    })));
+  return TODAY_SWITCHES.map(([k, label]) => switchRow('disp-' + k, label, display[k] !== false, (on) => save({ [k]: on })));
 }
 
 // The Default Search Source select (Add looks there). sources: the choices this server offers (util.js searchSources).
@@ -91,45 +77,32 @@ export function searchSourceField(display, sources, save) {
     h('p', { class: 'sub', id: 'disp-source-help' }, 'Where the search on Add looks. All Sources by default. With Claude, Add searches All Sources and puts Ask Claude first.'));
 }
 
-// The Refresh Nutrients choice. claude: { full(), status }: Full Claude Use now and /api/ai/status (null when unknown).
-// The node has repaint() for after Full Claude Use changes.
-export function refreshModeField(display, save, claude) {
-  let cur = display;
-  const fullNow = () => !!(claude && claude.full && claude.full());
-  const refSel = select(REFRESH_MODES, resolveRefreshMode(cur.refresh_mode, cur.refresh_mode_set, fullNow(), claude && claude.status).wanted, { id: 'disp-refresh', 'aria-describedby': 'disp-refresh-help disp-refresh-why' });
-  const refWhy = h('p', { class: 'sub', id: 'disp-refresh-why', hidden: '' });
-  const refHelp = h('p', { class: 'sub', id: 'disp-refresh-help' }, refreshModeHint(fullNow()));
-  const paint = () => {
-    const m = resolveRefreshMode(cur.refresh_mode, cur.refresh_mode_set, fullNow(), claude && claude.status);
-    refSel.value = m.wanted;
-    refHelp.textContent = refreshModeHint(fullNow());
-    refWhy.textContent = m.reason ? 'Search Then Claude is not available. ' + m.reason : '';
-    refWhy.hidden = !m.reason;
-  };
-  refSel.addEventListener('change', async () => {
-    try { cur = await save({ refresh_mode: refSel.value }); } catch (e) { /* the old choice stays */ }
-    paint();
-  });
-  paint();
-  const node = h('div', null, h('label', { class: 'field', for: 'disp-refresh' }, h('span', null, 'Refresh Nutrients'), refSel), refWhy, refHelp);
-  node.repaint = paint;
-  return node;
-}
-
-// One box per nutrient. Each saves its own target as it is typed (dom.js autoSave): save(targets) resolves. A box that is not a
-// number above zero shows the error in status and saves nothing.
-export function microTargets(list, save, status) {
+// Nutrients (v103): one box per nutrient, the target, which also says whether it shows. A blank box hides that nutrient on Today, the
+// table and the picker (display.micros_shown); a number above zero saves the target and shows it. list: /api/goals/micros micros.
+// saveTarget(targets) and saveShown(keys) resolve; display: the display settings (micros_shown). Errors go in status.
+export function microTargets(list, display, saveTarget, saveShown, status) {
+  let shown = (display.micros_shown || []).slice();
   const fields = list.map((m) => {
-    const f = field(m.label + ' ' + m.unit + (m.kind === 'limit' ? ' (limit)' : ' (goal)'), { inputmode: 'decimal', value: fmtAmount(m.target), autocomplete: 'off' });
+    const on = shown.includes(m.key);
+    const f = field(m.label + ' ' + m.unit + (m.kind === 'limit' ? ' (limit)' : ' (goal)'),
+      { inputmode: 'decimal', value: on ? fmtAmount(m.target) : '', placeholder: 'Hidden', autocomplete: 'off' });
     autoSave(f.input, async (text) => {
-      const v = parseDecimal(text);
-      const ok = v > 0 && v <= 100000;
-      f.input.setAttribute('aria-invalid', ok ? 'false' : 'true');
-      if (!ok) { show(status, message('Enter a ' + m.label.toLowerCase() + ' target above zero.', 'error')); return false; }
-      try { await save({ [m.key]: v }); show(status, null); return true; } catch (err) { show(status, message(err.message, 'error')); return false; }
+      const r = microBox(text);
+      f.input.setAttribute('aria-invalid', r.error ? 'true' : 'false');
+      if (r.error) { show(status, message('Enter a ' + m.label.toLowerCase() + ' target above zero, or clear the box to hide it.', 'error')); return false; }
+      try {
+        if (r.hide) {
+          if (shown.includes(m.key)) shown = (await saveShown(toggleMicro(shown, m.key))).micros_shown;
+        } else {
+          await saveTarget({ [m.key]: r.target });
+          if (!shown.includes(m.key)) shown = (await saveShown(toggleMicro(shown, m.key))).micros_shown;
+        }
+        show(status, null);
+        return true;
+      } catch (err) { show(status, message(err.message, 'error')); return false; }
     });
     return f;
   });
-  return h('div', null, h('p', { class: 'sub' }, 'Goals are amounts to reach. Limits are amounts to stay under.'),
+  return h('div', null, h('p', { class: 'sub' }, 'Goals are amounts to reach. Limits are amounts to stay under. Clear a box to hide that nutrient.'),
     h('div', { class: 'grid3 micro-targets' }, fields));
 }

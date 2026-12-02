@@ -49,3 +49,51 @@ test('Settings has no Save buttons and keeps the rest behind one Advanced fold',
   assert.ok(!/settingsScreen/.test(js('app.js')));
   assert.ok(/'\/js\/settings\.js'/.test(readFileSync(new URL('../../app/static/sw.js', import.meta.url), 'utf8')));
 });
+
+// ---------- v103: merged nutrient boxes, three Today switches, automatic prices, Admin trim, lazy Advanced ----------
+import { microBox } from '../../app/static/js/util.js';
+import { showPrices, shownSpec, ADMIN_BASIC, SIGNIN_SPECS, CLAUDE_SPECS, FOOD_SPECS, PHOTO_SPECS } from '../../app/static/js/adminutil.js';
+import { TODAY_SWITCHES } from '../../app/static/js/micros.js';
+
+test('a nutrient box: blank hides it, a number above zero is its target, anything else is refused', () => {
+  assert.deepEqual(microBox(''), { hide: true });
+  assert.deepEqual(microBox('  '), { hide: true });
+  assert.deepEqual(microBox('28'), { target: 28 });
+  assert.deepEqual(microBox('2,5'), { target: 2.5 });
+  for (const t of ['0', '-1', 'abc', '200000']) assert.deepEqual(microBox(t), { error: true }, t);
+});
+
+test('Today has three switches; the macro balance bar and table switches are gone', () => {
+  assert.deepEqual(TODAY_SWITCHES.map((x) => x[0]), ['show_macros', 'show_micros', 'show_split']);
+  for (const f of ['app.js', 'picker.js', 'recipelog.js']) assert.ok(!/show_macro_bar|show_table/.test(js(f)), f);
+});
+
+test('price boxes show only for a model without a built in price or while a price is saved', () => {
+  assert.equal(showPrices(true, null, null), false);
+  assert.equal(showPrices(false, null, null), true);
+  assert.equal(showPrices(true, 1, null), true);
+  assert.equal(showPrices(true, '', ''), false);
+});
+
+test('Admin shows 18 of the 22 settings by default, four in view, and has one Save', () => {
+  const settings = {};
+  for (const s of [...SIGNIN_SPECS, ...CLAUDE_SPECS, ...FOOD_SPECS, ...PHOTO_SPECS]) settings[s.key] = { source: 'default', value: '' };
+  const cfg = { settings, model_priced: true };
+  const all = [...SIGNIN_SPECS, ...CLAUDE_SPECS, ...FOOD_SPECS, ...PHOTO_SPECS];
+  assert.equal(all.length, 22);
+  assert.equal(all.filter((s) => shownSpec(s, cfg)).length, 18);
+  assert.equal(all.filter((s) => shownSpec(s, { ...cfg, model_priced: false })).length, 20);
+  settings.oidc_groups_claim = { source: 'database', value: 'roles' };
+  assert.ok(shownSpec(SIGNIN_SPECS.find((s) => s.key === 'oidc_groups_claim'), cfg));  // a value that was set stays editable
+  assert.deepEqual(ADMIN_BASIC, ['ai_global_key', 'ai_monthly_cap', 'fdc_api_key', 'allow_photos']);
+  const src = js('admin.js');
+  assert.equal((src.match(/'Save Changes'/g) || []).length, 1);
+  assert.ok(!/configSection\(/.test(src));
+});
+
+test('Settings loads only the goals up front; Advanced fetches the rest when it opens', () => {
+  const src = js('settings.js');
+  const top = src.slice(src.indexOf('export async function renderSettings'));
+  assert.ok(/await api\.goals\(\)/.test(top) && !/api\.aiStatus|api\.microGoals|api\.authConfig|api\.display\(\)/.test(top));
+  assert.ok(!/microChips|Micro Nutrients to Show/.test(src + js('micros.js')));
+});

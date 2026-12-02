@@ -105,14 +105,23 @@ def test_personal_model_and_prices_used_on_own_key(env):
     assert st["cost_this_month"] == pytest.approx((1000 * 3 + 100 * 15) / 1e6)
 
 
-def test_personal_empty_model_uses_server_model_and_no_cost(env):
+def test_personal_empty_model_uses_server_model_and_its_built_in_price(env):
     personal()
     r = label(env["a"]).json()
     assert env["requests"][-1]["model"] == ai.DEFAULT_MODEL
     assert env["requests"][-1]["tool_choice"] == {"type": "tool", "name": ai.TOOL_NAME}
-    assert r["cost"] is None
+    assert r["cost"] is not None  # v103: claude-haiku-5-5 is in the built in price table
     st = env["a"].get("/api/ai/status").json()
-    assert st["price_known"] is False and st["est_cost_label"] is None
+    assert st["price_known"] is True and st["personal_model_priced"] is True
+
+
+def test_personal_unknown_model_has_no_cost_until_prices_are_set(env):
+    personal()
+    env["a"].put("/api/ai/key", json={"model": "claude-x"})
+    st = env["a"].get("/api/ai/status").json()
+    assert st["price_known"] is False and st["est_cost_label"] is None and st["personal_model_priced"] is False
+    env["a"].put("/api/ai/key", json={"price_in": 1, "price_out": 5})
+    assert env["a"].get("/api/ai/status").json()["price_known"] is True
 
 
 def test_shared_key_users_keep_admin_model_and_prices(env, monkeypatch):

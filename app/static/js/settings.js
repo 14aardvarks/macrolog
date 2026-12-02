@@ -1,13 +1,12 @@
-// The Settings tab (v101). Four controls in view (Calories, Carbs %, Protein %, Full Claude Use), then one Advanced fold with
+// The Settings tab (v102, trimmed further in v103). Four controls in view (Calories, Carbs %, Protein %, Full Claude Use), then one Advanced fold with
 // everything else, then Open Admin (administrators) and Sign Out. Every control saves on its own: selects and switches at once,
 // typed boxes after a pause or when left (dom.js autoSave). There are no Save buttons; done notices use the shared toast.
 import { api } from './api.js';
 import { toast } from './toast.js';
 import { h, select, field, message, show, autoSave } from './dom.js';
 import { MEALS, MEAL_LABELS, setAmountFormat, fmtAmount, fmtNum, aiFeatureOff, searchSources, goalsBody, fatPct, parseDecimal } from './util.js';
-import { displaySwitches, microChips, searchSourceField, refreshModeField, microTargets } from './micros.js';
+import { displaySwitches, searchSourceField, microTargets } from './micros.js';
 import { renderClaudeSection, renderSignIn, renderFullClaude } from './claudekey.js';
-import { refreshLoggedControl } from './refresh.js';
 import { renderGuide } from './guide-view.js';
 
 const saved = () => toast('Saved.');
@@ -71,34 +70,49 @@ function loggingBlock(s, ai, disp, ctx) {
     searchSourceField(disp, searchSources(ai), ctx.saveDisplayToast), status);
 }
 
-export async function renderSettings(root, ctx) {
-  const [s, g, ai, me, cfg, mg, disp] = await Promise.all([api.settings(), api.goals(), api.aiStatus().catch(() => null), api.me(),
+// Advanced, built the first time the fold opens (v103, shell audit P20): its five requests wait until then.
+async function advancedBody(ctx) {
+  const [s, ai, me, cfg, mg, disp] = await Promise.all([api.settings(), api.aiStatus().catch(() => null), api.me(),
     api.authConfig().catch(() => null), api.microGoals(), api.display()]);
   ctx.setDisplay(disp);
   const dispStatus = h('div', { 'aria-live': 'polite' });
   const saveDisplay = async (patch) => {
     try { const d = await ctx.saveDisplay(patch); show(dispStatus, null); saved(); return d; } catch (err) { show(dispStatus, message(err.message, 'error')); throw err; }
   };
-  const sctx = { ...ctx, saveDisplayToast: saveDisplay };
-  const refreshField = refreshModeField(disp, saveDisplay, { full: () => ctx.settings.full_claude === true, status: ai });
   const microStatus = h('div', { 'aria-live': 'polite' });
-  const advanced = h('details', { class: 'advanced', open: ctx.advancedOpen() || null, ontoggle: (e) => ctx.advancedOpen(e.currentTarget.open) },
-    h('summary', null, 'Advanced'),
-    h('div', { class: 'adv-body' },
-      loggingBlock(s, ai, disp, sctx),
-      h('div', { class: 'adv-group' }, h('h2', null, 'Nutrients'),
-        microTargets(mg.micros, async (targets) => { await api.saveMicroGoals(targets); saved(); }, microStatus), microStatus,
-        microChips(disp, saveDisplay),
-        refreshLoggedControl({ scope: 'all', label: 'Refresh All Logged Foods', load: (claude) => api.missingNutrients(null, claude) }).el),
-      h('div', { class: 'adv-group' }, h('h2', null, 'Today'), displaySwitches(disp, saveDisplay), dispStatus),
-      h('div', { class: 'adv-group' }, h('h2', null, 'Claude Key'),
-        ai ? renderClaudeSection(ai, me.use_global_ai) : h('p', { class: 'sub' }, 'Claude status is not available.'), refreshField),
-      h('div', { class: 'adv-group' }, renderSignIn(cfg, me), renderGuide())));
+  const quiet = (patch) => ctx.saveDisplay(patch);  // the nutrient box shows its own Saved.
+  return h('div', null,
+    loggingBlock(s, ai, disp, { ...ctx, saveDisplayToast: saveDisplay }),
+    h('div', { class: 'adv-group' }, h('h2', null, 'Nutrients'),
+      microTargets(mg.micros, disp, async (targets) => { await api.saveMicroGoals(targets); saved(); },
+        async (keys) => { const d = await quiet({ micros_shown: keys }); saved(); return d; }, microStatus), microStatus),
+    h('div', { class: 'adv-group' }, h('h2', null, 'Today'), displaySwitches(disp, saveDisplay), dispStatus),
+    h('div', { class: 'adv-group' }, h('h2', null, 'Claude Key'),
+      ai ? renderClaudeSection(ai, me.use_global_ai) : h('p', { class: 'sub' }, 'Claude status is not available.')),
+    h('div', { class: 'adv-group' }, renderSignIn(cfg, me), renderGuide()));
+}
+
+export async function renderSettings(root, ctx) {
+  const g = await api.goals();  // the only request up front; Full Claude Use and Open Admin use what sign-in loaded
+  const s = ctx.settings;
+  const body = h('div', { class: 'adv-body' });
+  let built = false;
+  const build = async () => {
+    if (built) return;
+    built = true;
+    show(body, message('Loading...'));
+    try { show(body, await advancedBody(ctx)); } catch (err) { built = false; show(body, message(err.message, 'error')); }
+  };
+  const advanced = h('details', { class: 'advanced', open: ctx.advancedOpen() || null, ontoggle: (e) => {
+    ctx.advancedOpen(e.currentTarget.open);
+    if (e.currentTarget.open) build();
+  } }, h('summary', null, 'Advanced'), body);
+  if (ctx.advancedOpen()) await build();
   root.appendChild(h('section', { class: 'screen settings' }, h('h1', null, 'Settings'),
     goalsBlock(g),
-    renderFullClaude(s, ai, async (on) => { await ctx.saveSettings({ full_claude: on }); refreshField.repaint(); }),
+    renderFullClaude(s, null, async (on) => { await ctx.saveSettings({ full_claude: on }); }),
     advanced,
     h('div', { class: 'settings-end' },
-      me.is_admin ? h('button', { class: 'btn', type: 'button', onclick: () => ctx.go('admin') }, 'Open Admin') : null,
+      ctx.user && ctx.user.is_admin ? h('button', { class: 'btn', type: 'button', onclick: () => ctx.go('admin') }, 'Open Admin') : null,
       h('button', { class: 'btn', type: 'button', onclick: ctx.signOut }, 'Sign Out'))));
 }

@@ -208,7 +208,9 @@ def prices_for(source: Optional[str], user_id: Optional[int]) -> Optional[tuple[
     if source == "user" and user_id is not None:
         with db.conn() as c:
             p = personal_settings(c, user_id)
-        return (p["price_in"], p["price_out"]) if p["price_in"] is not None and p["price_out"] is not None else None
+        if p["price_in"] is not None and p["price_out"] is not None:
+            return (p["price_in"], p["price_out"])
+        return model_prices(model_for(source, user_id))
     return prices()
 
 
@@ -222,12 +224,32 @@ def personal_cap(c: sqlite3.Connection, user_id: int) -> int:
     return row["monthly_cap"] if row else DEFAULT_PERSONAL_CAP
 
 
+# Built in prices (USD per million tokens, base input and output) from Anthropic's pricing page
+# (https://platform.claude.com/docs/en/about-claude/pricing, checked 2026-12-02), so cost shows without typing prices (v103).
+# A model id matches with or without a date suffix (claude-haiku-4-5-20251001). A price set by the administrator or the user wins;
+# an unknown model shows no cost until prices are set for it.
+MODEL_PRICES: dict[str, tuple[float, float]] = {
+    "claude-fable-5-2": (8, 40), "claude-mythos-5-2": (8, 40), "claude-fable-5-1": (10, 50), "claude-mythos-5-1": (10, 50),
+    "claude-fable-5": (10, 50), "claude-mythos-5": (10, 50),
+    "claude-opus-5-5": (4, 20), "claude-opus-5": (5, 25), "claude-opus-4-8": (5, 25), "claude-opus-4-7": (5, 25),
+    "claude-opus-4-6": (5, 25), "claude-opus-4-5": (5, 25), "claude-opus-4-1": (15, 75), "claude-opus-4-0": (15, 75), "claude-opus-4": (15, 75),
+    "claude-sonnet-5-5": (2, 10), "claude-sonnet-5": (2, 10), "claude-sonnet-4-6": (3, 15), "claude-sonnet-4-5": (3, 15),
+    "claude-sonnet-4-0": (3, 15), "claude-sonnet-4": (3, 15),
+    "claude-haiku-5-5": (0.10, 0.50), "claude-haiku-4-5": (1, 5),
+}
+
+
+def model_prices(name: str) -> Optional[tuple[float, float]]:
+    """Built in (input, output) prices for a model id, or None when the model is not in the table."""
+    n = re.sub(r"(-\d{8}|-latest)$", "", str(name or "").strip().lower())
+    return MODEL_PRICES.get(n)
+
+
 def prices() -> Optional[tuple[float, float]]:
-    """(input, output) USD per million tokens from ai_price_in/out_per_mtok (AI_PRICE_IN/OUT_PER_MTOK).
-    None unless both are set to valid numbers: no price is built in because it could not be verified
-    against Anthropic's own pricing page, and a wrong price is worse than none."""
+    """(input, output) USD per million tokens for the server's model: ai_price_in/out_per_mtok (AI_PRICE_IN/OUT_PER_MTOK)
+    when both are set, else the built in price of the model (MODEL_PRICES), else None (no cost is shown)."""
     p_in, p_out = config.price("ai_price_in_per_mtok"), config.price("ai_price_out_per_mtok")
-    return (p_in, p_out) if p_in is not None and p_out is not None else None
+    return (p_in, p_out) if p_in is not None and p_out is not None else model_prices(model())
 
 
 _SERVER = object()
@@ -670,6 +692,7 @@ def _status(user_id: int, images: int = 1, chars: Optional[int] = None, est: Opt
     return {"enabled": ks["source"] is not None, "key_source": SOURCE_NAMES.get(ks["source"]),
             "used_this_month": used, "cap": limit, "remaining": max(0, limit - used),
             "model": model_for(active, user_id), "price_known": p is not None,
+            "personal_model_priced": model_prices(mine["model"] or model()) is not None,
             "est_cost_label": cost_usd(est_in, est_out, p), "est_upper": upper,
             "recipe_url_max_tokens": recipe_url_max_tokens(), "cost_this_month": cost_usd(tin, tout, p),
             "server_model": model(), "personal_model": mine["model"],

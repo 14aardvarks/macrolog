@@ -56,6 +56,7 @@ const ctx = {
   go,
   back: () => (state.depth > 0 ? history.back() : go('today', {}, true)),
   get settings() { return state.settings; },
+  get user() { return state.user; },
   get display() { return state.display; },
   // Saves display switches (micros_open included) and keeps the new values for every screen.
   async saveDisplay(patch) {
@@ -362,7 +363,7 @@ function foodRow(title, sub, onclick, extra, macros, source, tag, photo) {
   const thumb = photo && photo.nodeType ? photo : photo ? photoThumb(photo, onclick) : null;
   if (thumb && photo.nodeType && onclick) thumb.addEventListener('click', onclick);
   return h('li', { class: thumb ? 'item has-thumb' : 'item' }, thumb,
-    h('button', { class: 'item-main', type: 'button', onclick }, h('span', { class: 'item-title' }, title), h('span', { class: 'item-sub' }, sub, badge ? ' ' : null, badge, kcalCue(macros)), macros && state.display.show_macro_bar !== false ? macroBar(macros) : null),
+    h('button', { class: 'item-main', type: 'button', onclick }, h('span', { class: 'item-title' }, title), h('span', { class: 'item-sub' }, sub, badge ? ' ' : null, badge, kcalCue(macros)), macros ? macroBar(macros) : null),
     extra || null);
 }
 
@@ -432,7 +433,7 @@ async function todayScreen(root) {
     disp.show_macros !== false ? h('div', { class: 'macro-box' }, h('h2', null, 'Macro Nutrients'), h('div', { class: 'bars' }, bars)) : null, micros) : null;
   const body = h('div', { class: 'entries-body' });
   const grid = h('div', { class: 'two-col today' });
-  const canTable = d.entries.length > 0 && disp.show_table !== false;
+  const canTable = d.entries.length > 0;  // no Table View switch since v103; an old stored false is ignored
   const paint = (view) => {
     grid.classList.toggle('table-mode', view === 'table' && d.entries.length > 0);
     clear(body);
@@ -441,7 +442,7 @@ async function todayScreen(root) {
     else groups().forEach((g) => body.appendChild(g));
     if (canTable) body.appendChild(viewSwitch(view, (v) => { paint(v); ctx.saveDisplay({ today_view: v }).catch(() => {}); }));
   };
-  const view = disp.show_table === false ? 'list' : todayView(disp);
+  const view = todayView(disp);
   paint(view);
   grid.append(h('div', { class: 'col-a' }, disp.show_split !== false ? h('div', { class: 'split-box' }, h('h2', null, 'Calorie Split'), splitChart(d)) : null, nutrients),
     h('div', { class: 'col-b' }, suggest, body, status));
@@ -487,7 +488,7 @@ function entryRow(e, root) {
     try { if (await removeRow(e)) await refreshToday(e); } catch (err) { show(root.querySelector('[aria-live]'), message(err.message, 'error')); }
   } }, '×');
   if (recipe) return foodRow(title, sub, open, del, e, null, 'Recipe');
-  if (e.food_id == null) return h('li', { class: 'item' }, h('div', { class: 'item-main' }, h('span', { class: 'item-title' }, title), h('span', { class: 'item-sub' }, sub), state.display.show_macro_bar !== false ? macroBar(e) : null), del);
+  if (e.food_id == null) return h('li', { class: 'item' }, h('div', { class: 'item-main' }, h('span', { class: 'item-title' }, title), h('span', { class: 'item-sub' }, sub), macroBar(e)), del);
   return foodRow(title, sub, open, del, e, e.source);
 }
 
@@ -943,5 +944,5 @@ function hideSplash() {
   hideSplash();
 })();
 
-useSettings(() => state.settings, () => state.display);  // Refresh Nutrients reads Full Claude Use and the Search Only or Search Then Claude choice from Settings, Display
+useSettings(() => state.settings);  // Refresh Nutrients is Search Then Claude while Full Claude Use is on (v103)
 startUpdates();

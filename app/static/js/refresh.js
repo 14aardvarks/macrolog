@@ -4,14 +4,9 @@ import { h, message, show, clear } from './dom.js';
 import { missingMicros, kcalEstimated, refreshTargets, bulkSummary, pendingPlan, sentence, CLAUDE_CAP_NOTE, REFRESH_CAPPED, resolveRefreshMode, refreshFallbackNote } from './util.js';
 import { refreshClaude } from './notice.js';
 
-// app.js hands over the signed-in user's settings (Full Claude Use) and the display settings (refresh_mode),
-// so every Refresh Nutrients button uses the Search Only or Search Then Claude choice saved in Settings, Display.
+// app.js hands over the signed-in user's settings: Full Claude Use on makes every Refresh Nutrients button Search Then Claude (v103).
 let settingsOf = () => null;
-let displayOf = () => null;
-export function useSettings(get, getDisplay) {
-  settingsOf = get;
-  if (getDisplay) displayOf = getDisplay;
-}
+export function useSettings(get) { settingsOf = get; }
 const fullOn = () => { const s = settingsOf(); return !!(s && s.full_claude === true); };
 
 const STATUS_MS = 20000;
@@ -23,20 +18,19 @@ async function claudeStatus(fresh) {
   seen = { st, at: Date.now() };
   return st;
 }
-const modeNow = (st) => { const d = displayOf() || {}; return resolveRefreshMode(d.refresh_mode, d.refresh_mode_set, fullOn(), st); };
+const modeNow = (st) => resolveRefreshMode(fullOn(), st);
 
 // Whether the next run asks Claude (Search Then Claude chosen and available), from the last status read.
 const wantsClaude = () => modeNow(seen.st).value === 'search_claude';
 
-// Whether Claude may fill blanks for the next n foods: nothing for Search Only (even with Full Claude Use on). A chosen Search Then Claude
-// that cannot be used falls back to Search Only with one quiet note naming the reason (Full Claude Use as the default stays silent,
-// except a note at the cap). Else it goes ahead.
+// Whether Claude may fill blanks for the next n foods: nothing while Full Claude Use is off. With it on and Claude not usable the run is
+// Search Only, silent except one quiet note at the monthly cap. Else it goes ahead.
 export async function claudeGo(n) {
   if (!n) return { go: false, note: '' };
   const st = await claudeStatus(true);
   const m = modeNow(st);
   if (m.value !== 'search_claude') {
-    if (m.wanted === 'search_claude' && (!m.forced || m.reason === REFRESH_CAPPED)) return { go: false, note: refreshFallbackNote(m.reason) };
+    if (m.wanted === 'search_claude' && m.reason === REFRESH_CAPPED) return { go: false, note: refreshFallbackNote(m.reason) };
     return { go: false, note: '' };
   }
   return refreshClaude(settingsOf(), st);
@@ -86,23 +80,17 @@ export async function refreshBatch(todo, left, claude) {
   return sum;
 }
 
-// Refresh All Missing for My Foods. At most REFRESH_CAP foods per tap, one after another, stopping at a rate limit.
-// getFoods() returns the current foods, reload() fetches fresh data and repaints. Call update() after every repaint.
+// Refresh All Missing on My Foods (v103: it also covers every food you ever logged, which was Settings' Refresh All Logged Foods).
+// The ids are My Foods' own foods that can be refreshed plus GET /api/foods/missing-nutrients with no day, once each. At most
+// REFRESH_CAP foods per tap, one after another, stopping at a rate limit. getFoods() returns My Foods' foods, reload() repaints.
 export function refreshAllControl(getFoods, reload) {
-  const status = h('div', { 'aria-live': 'polite' });
-  const btn = h('button', { class: 'btn', type: 'button', onclick: run }, 'Refresh All Missing');
-  const el = h('div', { class: 'refresh' }, btn, status);
-  function update() { btn.hidden = refreshTargets(getFoods()).todo.length === 0; }
-  async function run() {
-    const { todo, left } = refreshTargets(getFoods());
-    btn.disabled = true;
-    const sum = await refreshBatch(todo, left, await claudeGo(todo.length));
-    try { await reload(); } catch (e) { /* the summary below still applies */ }
-    show(status, message(bulkSummary(sum), sum.failed ? 'error' : ''));
-    btn.disabled = false;
-    update();
-  }
-  return { el, update };
+  const load = async (claude) => {
+    const mine = refreshTargets(getFoods(), Infinity).todo.map((f) => f.id);
+    const logged = (await api.missingNutrients(null, claude)).ids;
+    return { ids: mine.concat(logged.filter((id) => !mine.includes(id))) };
+  };
+  const ctl = refreshLoggedControl({ scope: 'all', label: 'Refresh All Missing', load, onFinish: async () => { try { await reload(); } catch (e) { /* the summary still shows */ } ctl.update(); } });
+  return { el: ctl.el, update() { /* My Foods repaints on every search key; the control checks the server on its own */ } };
 }
 
 // Per scope (a day or "all") the ids already checked in this visit and the last summary, kept across repaints.
@@ -154,5 +142,5 @@ export function refreshLoggedControl({ scope, load, label, quiet, onFinish }) {
     if (onFinish) onFinish(); else await paint();
   }
   paint();
-  return { el };
+  return { el, update: paint };
 }

@@ -31,7 +31,7 @@ export async function renderRecipeLog(root, params, ctx) {
   const portionLine = h('p', { class: 'sub', 'aria-live': 'polite' });
   const kcal = h('span', null, '-');
   const cells = { carbs: cell('Carbs g'), protein: cell('Protein g'), fat: cell('Fat g'), fiber: cell('Fiber g') };
-  const bar = display.show_macro_bar !== false ? h('span', { class: 'macro-bar', role: 'img', hidden: '' }) : null;
+  const bar = h('span', { class: 'macro-bar', role: 'img', hidden: '' });
   const micros = microGrid(display, (open) => { if (ctx.saveDisplay) ctx.saveDisplay({ micros_open: open }).catch(() => {}); });
 
   function paint(v, amt) {

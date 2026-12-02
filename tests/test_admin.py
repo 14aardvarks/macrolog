@@ -287,7 +287,8 @@ def test_get_config_shape(root, monkeypatch):
     monkeypatch.setenv("AI_MODEL", "env-model")
     body = root.get("/api/admin/config").json()
     assert set(body) == {"settings", "environment", "oidc_test", "warnings", "oidc_redirect_uri",
-                         "oidc_redirect_uri_warning", "authentik_checklist"}
+                         "oidc_redirect_uri_warning", "authentik_checklist", "model_priced"}
+    assert body["model_priced"] is False  # env-model has no built in price
     assert body["oidc_redirect_uri"] == "http://testserver/auth/oidc/callback"
     assert body["oidc_redirect_uri_warning"] is None
     assert all(isinstance(x, str) for x in body["authentik_checklist"])

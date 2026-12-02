@@ -71,8 +71,8 @@ test('personal hints state the defaults', () => {
   const h = personalHints(AI);
   assert.match(h.cap, /100 by default\.$/);
   assert.match(h.model, /Empty by default, which uses the server's model, claude-haiku-5-5\.$/);
-  assert.match(h.priceIn, /^USD per million tokens\. Sample for claude-haiku-5-5 is 0\.10\..*no cost is shown unless both prices are set\.$/);
-  assert.match(h.priceOut, /^USD per million tokens\. Sample for claude-haiku-5-5 is 0\.50\..*no cost is shown unless both prices are set\.$/);
+  assert.match(h.priceIn, /^USD per million tokens\. Empty by default, which uses the built in price of a known model\..*Sample for claude-haiku-5-5 is 0\.10\.$/);
+  assert.match(h.priceOut, /Sample for claude-haiku-5-5 is 0\.50\.$/);
   assert.ok(!/—|–/.test(h.priceIn + h.priceOut));
   assert.equal(PRICING_URL, 'https://platform.claude.com/docs/en/about-claude/pricing');
   assert.deepEqual(PRICE_SAMPLE, { in: '0.10', out: '0.50' });

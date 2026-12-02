@@ -183,11 +183,12 @@ def test_cost_per_active_source(env, monkeypatch):
     set_global(monkeypatch)
     post(env)  # global, 1500 in / 120 out
     set_personal(1)
+    env["client"].put("/api/ai/key", json={"model": "claude-x"})  # a model with no built in price
     post(env)
     post(env)  # personal, twice
     st = env["client"].get("/api/ai/status").json()
     assert st["key_source"] == "personal"
-    assert st["cost_this_month"] is None and st["price_known"] is False  # no personal prices: no cost shown
+    assert st["cost_this_month"] is None and st["price_known"] is False  # no personal prices for an unknown model: no cost shown
     env["client"].put("/api/ai/key", json={"price_in": 2, "price_out": "10"})
     st = env["client"].get("/api/ai/status").json()
     assert st["cost_this_month"] == pytest.approx(2 * (1500 * 2 + 120 * 10) / 1e6)

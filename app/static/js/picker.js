@@ -116,7 +116,6 @@ export async function renderPicker(root, params, ctx) {
   const kcal = h('span', { id: 'pv-kcal' }, '-');
   const kcalNote = h('p', { class: 'sub kcal-note' }, kcalCue(food));  // always in the layout, empty unless the calories are an estimate
   const display = ctx.display || {};
-  const showBar = display.show_macro_bar !== false;
   const mbar = h('div', { class: 'pick-bar' }, h('span', { class: 'macro-bar', role: 'img', hidden: '' }));
   const micros = microGrid(display, (open) => { if (ctx.saveDisplay) ctx.saveDisplay({ micros_open: open }).catch(() => {}); });
   root.appendChild(h('section', { class: 'screen picker' },
@@ -133,7 +132,7 @@ export async function renderPicker(root, params, ctx) {
     kcalNote,
     h('div', { class: 'macros' }, macroCell('Carbs g', 'pv-carbs'), macroCell('Protein g', 'pv-protein'),
       macroCell('Fat g', 'pv-fat'), macroCell('Fiber g', 'pv-fiber')),
-    showBar ? mbar : null, micros.el, aiMicrosText(food) ? h('p', { class: 'sub' }, aiMicrosText(food)) : null, canRefresh(food) ? refreshControl(food, () => runPreview()).el : null, h('div', { class: 'badge-slot' }, estBadge),
+    mbar, micros.el, aiMicrosText(food) ? h('p', { class: 'sub' }, aiMicrosText(food)) : null, canRefresh(food) ? refreshControl(food, () => runPreview()).el : null, h('div', { class: 'badge-slot' }, estBadge),
     edit ? h('button', { class: 'btn danger', type: 'button', onclick: remove }, 'Remove Entry') : null,
     // Meal and Log stay in reach above the bottom nav (v87, js/style.css .sticky-actions), so no scroll is needed to log or save.
     stickyActions(status, adjust != null ? null : mealSel, logBtn)));
