@@ -39,7 +39,7 @@ import { tabOf, routeUrl, formatRoute, startRoute } from './routes.js';
 
 const main = document.getElementById('main');
 const nav = document.getElementById('nav');
-const state = { user: null, settings: { start_screen: 'today', default_meal: null, use_last: true, amount_format: 'fraction', full_claude: false }, display: DEFAULT_DISPLAY, cleanup: null, depth: 0, draft: null, recipe: null, addQuery: '', labelFiles: null, aiSt: null, claude: null, fallback: null,
+const state = { user: null, settings: { start_screen: 'today', default_meal: null, amount_format: 'fraction', full_claude: false }, display: DEFAULT_DISPLAY, cleanup: null, depth: 0, draft: null, recipe: null, addQuery: '', labelFiles: null, aiSt: null, claude: null, fallback: null,
   importInput: null, importDraft: null, importBase: 0, proposals: {}, walks: {}, matchFocus: null, hold: null };  // Import Recipe and matching on the recipe screen  // addQuery (the last Add search), aiSt (last /api/ai/status) and claude (last Claude estimate) live for the session only
 const FINDER = ['add', 'picker', 'scan', 'lookup', 'manual', 'ai'];  // screens New Recipe and the recipe screen's Search Another borrow from Add
 
@@ -685,13 +685,11 @@ function paged(items, build) {
 // One food row of Add or the ingredient finder: the amount it shows (the last used, from /api/quick), its calories and protein.
 // plus: the + that logs that amount at once to meal (v90); the ingredient finder has none. fav: a small star after the name.
 function quickRow(it, meal, plus, fav) {
-  const useLast = state.settings.use_last !== false;  // off: a food opens on its label serving, so the row shows that serving too
   const name = foodTitle(it.food);
   return foodRow(fav ? h('span', null, name, ' ', h('span', { class: 'fav-mark', role: 'img', 'aria-label': 'Favorite' }, '\u2605')) : name,
-    useLast ? unitText(it.amount, it.unit) + ' - ' + fmtNum(it.kcal, 0) + ' kcal, ' + fmtNum(it.protein, 0) + ' g protein'
-      : (it.food.label_text || unitText(it.food.serving_amount, it.food.serving_unit)) + ' - ' + fmtNum(it.food.kcal, 0) + ' kcal, ' + fmtNum(it.food.protein, 0) + ' g protein',
+    unitText(it.amount, it.unit) + ' - ' + fmtNum(it.kcal, 0) + ' kcal, ' + fmtNum(it.protein, 0) + ' g protein',
     pickerOf({ food_id: it.food.id, amount: it.amount, unit: it.unit }),
-    plus ? plusButton(it.food.name, () => (useLast ? logFood(it.food, it.amount, it.unit, meal) : logFood(it.food, it.food.serving_amount, it.food.serving_unit, meal))) : null,
+    plus ? plusButton(it.food.name, () => logFood(it.food, it.amount, it.unit, meal)) : null,
     it.food, it.food.source);
 }
 
@@ -906,7 +904,6 @@ async function settingsScreen(root) {
   const startSel = select(starts.map((x) => ({ value: x[0], label: x[1] })), s.start_screen, { 'aria-label': 'Start screen' });
   const mealSel = select([{ value: 'none', label: 'Guess from the time' }, ...MEALS.map((m) => ({ value: m, label: MEAL_LABELS[m] }))],
     s.default_meal || 'none', { 'aria-label': 'Default meal' });
-  const useLast = h('input', { type: 'checkbox', id: 'use-last', checked: s.use_last !== false, 'aria-describedby': 'use-last-help' });
   const fmtSel = select([{ value: 'fraction', label: 'Fractions (1/2)' }, { value: 'decimal', label: 'Decimals (0.5)' }],
     s.amount_format === 'decimal' ? 'decimal' : 'fraction', { 'aria-label': 'Show amounts as', 'aria-describedby': 'amount-format-help' });
   fmtSel.addEventListener('change', () => setAmountFormat(fmtSel.value));  // applies at once; Save keeps it
@@ -932,7 +929,7 @@ async function settingsScreen(root) {
     const mt = micro.read();
     if (mt.error) { show(status, message(mt.error, 'error')); return; }
     try {
-      state.settings = await api.saveSettings({ start_screen: startSel.value, default_meal: mealSel.value === 'none' ? null : mealSel.value, use_last: useLast.checked, amount_format: fmtSel.value });
+      state.settings = await api.saveSettings({ start_screen: startSel.value, default_meal: mealSel.value === 'none' ? null : mealSel.value, amount_format: fmtSel.value });
       setAmountFormat(state.settings.amount_format);
       await api.saveGoals({ kcal: k, carb_pct: v[0], protein_pct: v[1], fat_pct: v[2] });
       await api.saveMicroGoals(mt.targets);
@@ -943,9 +940,6 @@ async function settingsScreen(root) {
   root.appendChild(h('section', { class: 'screen wide' }, h('h1', null, 'Settings'), h('div', { class: 'two-col' },
     h('form', { class: 'col-a', onsubmit: save },
       h('label', { class: 'field' }, h('span', null, 'Start screen'), startSel),
-      h('div', { class: 'switch-row' },
-        h('label', { for: 'use-last' }, useLast, h('span', null, 'Start from my last entry')),
-        h('p', { class: 'sub', id: 'use-last-help' }, 'On: a food opens with the amount and unit you used last time. Off: it opens with the label\'s serving.')),
       h('label', { class: 'field' }, h('span', null, 'Default meal'), mealSel),
       h('label', { class: 'field' }, h('span', null, 'Show amounts as'), fmtSel),
       h('p', { class: 'sub', id: 'amount-format-help' }, 'Fractions apply to servings, cups, spoons and counts. Grams, millilitres, ounces and pounds always show decimals.'),

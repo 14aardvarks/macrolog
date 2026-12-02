@@ -18,14 +18,15 @@ test('guide has a title, headings and no empty or dashed bullets', () => {
   }
 });
 
-test('startPreset: edit keeps its own, use last off ignores carried and last amounts', () => {
-  const food = { last: { amount: 6, unit: 'oz' } };
-  const carried = { amount: 3, unit: 'oz' };
-  assert.equal(startPreset(true, carried, food, false), carried);
-  assert.equal(startPreset(false, carried, food, true), carried);
-  assert.equal(startPreset(false, {}, food, true), food.last);
-  assert.equal(startPreset(false, carried, food, false), null);
-  assert.equal(startPreset(false, {}, food, undefined), food.last);
+test('startPreset: edit keeps its own, a new log starts from the carried amount, else the last one (always, v99)', () => {
+  const carried = { amount: 2, unit: 'cup' };
+  const food = { last: { amount: 30, unit: 'g' } };
+  assert.equal(startPreset(true, carried, food), carried);
+  assert.equal(startPreset(false, carried, food), carried);
+  assert.equal(startPreset(false, {}, food), food.last);
+  assert.equal(startPreset(false, {}, {}), null);
+  assert.equal(startPreset(false, null, null), null);
+  assert.equal(startPreset.length, 3);  // no use last switch any more
 });
 
 const SMALL = new Set(['a', 'an', 'and', 'of', 'to', 'in', 'on', 'or', 'the']);

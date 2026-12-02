@@ -656,12 +656,11 @@ export function initialPick(units, preset, def) {
   return { unit: u.unit, amount: u.default_amount };
 }
 
-// Which amount and unit a picker starts from. An edit always keeps its own. For a new log, "use last" off means
-// the label serving (null), otherwise the amount a quick item carries, else the food's last entry.
-export function startPreset(edit, params, food, useLast) {
+// Which amount and unit a picker starts from. An edit always keeps its own. A new log starts from the amount a quick item
+// carries, else the food's last entry, else (null) the package serving. Always: the Start From My Last Entry switch is gone (v99).
+export function startPreset(edit, params, food) {
   if (edit) return params;
-  if (useLast === false) return null;
-  return params && params.unit ? params : food && food.last;
+  return params && params.unit ? params : (food && food.last) || null;
 }
 
 function niceRound(n) { return roundTo(n, Math.abs(n) >= 10 ? 1 : 3); }

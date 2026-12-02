@@ -122,7 +122,7 @@ ValueError from servings_for. "Convert anything necessary" means: whatever the u
 Default amount: default_pick is the label's own serving_amount and serving_unit (30 g, 1 cup, 2 slice). Only when the label unit is just "serving"
 (or %) and the label gives serving_g or serving_ml does it start on that weight or volume (1 serving of 30 g starts at 30 g). "serving" and "pct"
 stay in available_units. GET /api/foods/{id} returns it as `default` {"amount","unit"}; quick items use it when the food was never logged. A prior amount
-(last_used) wins while the "Start from my last entry" setting (use_last) is on; the setting off means the package serving.
+(last_used) always wins since v99 (the "Start from my last entry" switch is gone; before, use_last off meant the package serving).
 Steps: g 5, kg 0.05, oz 0.25, lb 0.05, ml 5, l 0.05, floz 0.5, cup 0.125, tbsp 0.5, tsp 0.25, count 0.5.
 
 ## lookup.py (network, async)
@@ -277,7 +277,7 @@ DELETE /api/meals/{id}/uncounted -> meal   # Save Without Them: removes every un
 PATCH /api/meals/{id} also takes "servings" (null = 1), "yield" ({"amount","unit"} or null) and "steps" (any time); "items" replaces only the counted rows (matched, not skipped, confirmed); the other rows stay after them as reference lines
 GET/PUT /api/goals   {"kcal","carb_pct","protein_pct","fat_pct"}  pcts total 100. Default 3000 and 50/30/20 (carbs/protein/fat).
         targets: carbs g = kcal*pct/4, protein same, fat g = kcal*pct/9. Goals are per user.
-GET/PUT /api/settings {"start_screen": "today"|"scan"|"search"|"ai", "default_meal": ..., "use_last", "full_claude": bool, "amount_format"}   # per user, validated  # confirm_ai was removed in v84 (issue #57): the key is ignored and never returned
+GET/PUT /api/settings {"start_screen": "today"|"scan"|"search"|"ai", "default_meal": ..., "use_last" (stored but unused by the app since v99), "full_claude": bool, "amount_format"}   # per user, validated  # confirm_ai was removed in v84 (issue #57): the key is ignored and never returned
         # full_claude is Full Claude Use (column settings.full_claude INTEGER NOT NULL DEFAULT 0, added in place; true or false only, else 400). See "Full Claude Use" below
 GET/PUT /api/settings/display {"show_macros","show_micros","show_split","show_macro_bar","show_table","micros_open": bool, "micros_shown": [nutrient...], "today_view": "list"|"table", "search_source": "all"|"off"|"fdc"|"ai", "recipe_owner": "mine"|"shared"|"all", "refresh_mode": "search"|"search_claude", "refresh_mode_set": bool (read only, true once picked)}
         # per user, stored in the settings table (micros_hidden comma list). PUT takes any subset, booleans only (today_view is the string list or table), 400 otherwise.
@@ -1521,3 +1521,12 @@ GET    /api/photos/{name}  -> image/jpeg, Cache-Control "private, max-age=315360
   and the amount unchanged; it stays expanded for that visit. picker.js `paintUnits` builds the rows; `pickUnit(i)` maps a row back
   to the units list, so conversions, the 2x shortcut and Custom work as before.
 - Tests: tests/ui/unitwheel.test.mjs. Shell cache macrolog-shell-v98.
+
+## Always Start From the Last Entry (v99, simplification phase 2, logging audit P14)
+- The Start From My Last Entry switch and its help line are gone from Settings; the app always remembers the last amount and unit
+  per food. util.js `startPreset(edit, params, food)` has no useLast argument: an edit keeps its own, a new log starts from the
+  amount a row carries, else food.last, else the package serving. Add rows always show the last amount, and their + logs it.
+  Picking serving on the unit wheel (or typing 1x) still gives the label serving in one step.
+- Server unchanged: /api/settings still stores and answers use_last for older clients, and nothing reads it. Settings saves send
+  no use_last. No new setting replaces it.
+- Tests: tests/ui/guide.test.mjs. Shell cache macrolog-shell-v99.

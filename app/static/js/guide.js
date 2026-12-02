@@ -58,7 +58,6 @@ export const GUIDE = [
   { heading: 'How It Remembers', bullets: [
     'A food reopens with the amount and unit from your last entry.',
     'The first time, it uses the package serving, like 30 g or 1 cup.',
-    'Turn this off with Start from my last entry.',
     'Rows on Add show the last used amount.',
   ] },
   { heading: 'Favorites', bullets: [

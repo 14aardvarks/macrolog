@@ -21,3 +21,9 @@ test('editing a logged entry opens ready to type and Enter saves', () => {
   assert.ok(p.includes("if (e.key === 'Enter' && edit) { e.preventDefault(); save(); return; }"));
   assert.ok(p.includes('shortcut(amountIn.value)'));
 });
+
+test('no Start From My Last Entry switch, rows always show the last amount', () => {
+  const app = readFileSync(new URL('../../app/static/js/app.js', import.meta.url), 'utf8');
+  assert.ok(!app.includes('use-last') && !app.includes('use_last') && !app.includes('useLast'));
+  assert.ok(!app.includes('Start from my last entry'));
+});

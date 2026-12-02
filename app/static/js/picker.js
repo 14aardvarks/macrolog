@@ -83,7 +83,7 @@ export async function renderPicker(root, params, ctx) {
   // The food's units, with Custom (unit '') in place of the blank unit: its row takes a typed word (pinch, can), saved as typed.
   const units = [...food.units.filter((u) => u.unit !== ''), { unit: '', label: CUSTOM_UNIT_LABEL, step: 0.5, default_amount: 1, estimated: false }];
   const st = { amount: 1, unit: '', word: '', idx: 0, seq: 0, ref: null, fav: !!food.favorite };
-  Object.assign(st, initialPick(units, startPreset(edit || adjust != null, params, food, ctx.settings && ctx.settings.use_last), food.default));
+  Object.assign(st, initialPick(units, startPreset(edit || adjust != null, params, food), food.default));
   st.ref = { amount: st.amount, unit: st.unit };  // last amount the user chose; unit changes convert from here so rounding never piles up
   st.idx = Math.max(0, units.findIndex((u) => u.unit === st.unit));
 
