@@ -428,7 +428,7 @@ Screens: Login, Today, Add, Recipes, Picker, Claude fallback, Settings. Bottom n
   (Meal, Amount and a unit from meal.portions: servings, % of recipe, and the yield units when a yield is set; POST /api/meals/{id}/log
   with amount and unit, so the server scales it), the Ingredients list, matched in place (see Recipe First, v77), Meal Tags, Rename, Steps, Serving Size (js/servingsize.js:
   servings, Total yield amount and unit, Use Total of Ingredients when the yield is blank and ingredient_grams is known, which fills it
-  in grams and saves at once; Save Serving Size), then a Delete Recipe button (btn danger, last; only on this screen, not on Match Ingredients). It deletes at once, with no confirm since v86 (saved.js `deleteRecipe`, the same DELETE /api/meals/{id} as Saved's Delete and Add's x), shows the Undo notice and then goes back to the Recipes tab list (see Recently Deleted Recipes).
+  in grams and saves at once; Save Serving Size), then a Delete Recipe button (btn danger, last; only on this screen, not on Match Ingredients). It deletes at once, with no confirm since v86 (saved.js `deleteRecipe`, the same DELETE /api/meals/{id} as Saved's Delete and the card menu; Add's x is gone since v90), shows the Undo notice and then goes back to the Recipes tab list (see Recently Deleted Recipes).
   The log checklist (Add, Recipes sub-tab only; the recipe screen no longer has Adjust Items) has the same Amount and unit at the top; changing them scales every row by
   the same factor, so amounts changed by hand keep their ratio, and switching units keeps the same share of the recipe. New Recipe,
   Import, Match Ingredients and the recipe screen mark the Recipes tab; Save, Save and Continue, Cancel and Back come back to it.
@@ -452,7 +452,7 @@ Screens: Login, Today, Add, Recipes, Picker, Claude fallback, Settings. Bottom n
   Scan screen: Back button top left, no description or Stop button, the Upload a Photo button sits over the bottom center of the camera view (below the message when there is no camera), typed digits below. Leaving the screen always stops every camera track.
   Copy rules: headings and buttons use Title Case (small words a, an, and, of, to, in, on, or, the stay lowercase); full sentences end with a period, fragments, labels and chips do not.
   Typing a barcode of digits also works. Meals tab opens a checklist with amounts adjustable, one Log button.
-- Picker: NEVER auto-logs. A vertical scroll-snap wheel for the amount using the unit's `step`, a unit dropdown from `units`
+- Picker: NEVER auto-logs (the + on an Add row is an explicit log of its own, see One Tap Log on Add, v90). A vertical scroll-snap wheel for the amount using the unit's `step`, a unit dropdown from `units`
   (label's own unit selected first), live macros from /api/preview (debounced, show "estimated" when flagged), favorite star, meal selector,
   one Log button. Tapping the number lets the user type an exact value. Since v87 the Meal select and Log sit in a sticky footer above
   the bottom nav and there is no Type button (see Picker Sticky Footer).
@@ -1377,3 +1377,20 @@ GET    /api/photos/{name}  -> image/jpeg, Cache-Control "private, max-age=315360
   current one ticked; its accessible name says the current sort). The empty state text is unchanged.
 - Tests: tests/ui/shellquick.test.mjs, tests/test_shell_quick.py, tests/test_sso_setup.py. Shell cache macrolog-shell-v89.
 
+## One Tap Log on Add (v90, simplification phase 2, logging audit P4)
+- Every Add row ends with a round + (js/quicklog.js `plusButton`, class .plus-btn, 44 px target, accessible name util.js
+  `plusLabel` "Log Oatmeal now"): Favorites, Yesterday (foods and recipe logs), Recipes and database search results. Tapping it logs
+  at once to the meal of the moment (app.js `defaultMeal`: Default Meal or the time of day; Yesterday rows keep yesterday's meal)
+  with no picker and no question, and the shared toast says util.js `loggedText` ('Logged "Oatmeal" (1 cup) to Breakfast.') with
+  Undo, which removes what was just logged (DELETE /api/entries/{id} or /api/entry-groups/{id}). Tapping the row still opens the
+  picker or the recipe checklist, which never log on their own. Add stays on screen, so several foods log in a row.
+- What a + logs: a food row its shown amount and unit (the last used, from /api/quick); a recipe one serving (POST
+  /api/meals/{id}/log amount 1, unit serving); a Yesterday recipe log the same portion again (POST /api/entry-groups/{id}/copy);
+  a search result the server's choice. POST /api/entries with neither amount nor unit (core.py `last_pick`) logs the food's
+  last_used amount and unit when that unit still works, else units.default_pick (the package's own serving, the picker's start).
+  An amount or unit alone is still validated as before.
+- After a + on a recipe that has no photo, the once per recipe photo prompt waits until the Logged toast has closed, and is
+  dropped after Undo (only one toast shows at a time). A failed + shows its error on the toast (kind error).
+- No + in the ingredient finder or on a Claude estimate (it must be checked first). The delete x on Add's recipe rows is gone:
+  deleting a recipe stays on the recipe screen and the card menu, not on a logging screen.
+- Tests: tests/test_quick_log.py, tests/ui/quicklog.test.mjs. Shell cache macrolog-shell-v90 (js/quicklog.js added).

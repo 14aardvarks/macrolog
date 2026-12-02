@@ -743,13 +743,28 @@ def log_entry(c, uid: int, food: dict, amount: float, unit: str, day: str, meal,
     return entry_dict(c.execute("SELECT e.*, f.source AS source FROM entries e LEFT JOIN foods f ON f.id=e.food_id WHERE e.id=?", (cur.lastrowid,)).fetchone())
 
 
+def last_pick(c, uid: int, food: dict) -> tuple[float, str]:
+    """The amount and unit a food was last logged with (last_used), else units.default_pick, the same start as the picker. A last
+    unit the food can no longer reach falls back to the default too."""
+    r = c.execute("SELECT amount, unit FROM last_used WHERE user_id=? AND food_id=?", (uid, food["id"])).fetchone()
+    if r and r["amount"] is not None:
+        try:
+            return check_amount_unit(food, r["amount"], r["unit"] or "")
+        except HTTPException:
+            pass
+    return units.default_pick(food)
+
+
 @router.post("/entries")
 def add_entry(user: CurrentUser, body: dict = Body(...)):
     day, meal = day_str(body.get("day")), pick(body.get("meal"), MEALS, "meal", nullable=True)
     food_id = whole_id(body.get("food_id"), "food_id")
     with db.conn() as c:
         food = need_food(c, food_id, user["id"])
-        amount, unit = check_amount_unit(food, body.get("amount"), body.get("unit"))
+        if "amount" not in body and "unit" not in body:  # one tap log (v90): the last amount and unit, else the package's own serving
+            amount, unit = last_pick(c, user["id"], food)
+        else:
+            amount, unit = check_amount_unit(food, body.get("amount"), body.get("unit"))
         if meal:  # a favorite logged with a meal gets that meal tag (tags are never removed automatically)
             c.execute("INSERT INTO favorite_tags(user_id, food_id, meal) SELECT user_id, food_id, ? FROM favorites "
                       "WHERE user_id=? AND food_id=? ON CONFLICT DO NOTHING", (meal, user["id"], food["id"]))

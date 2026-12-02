@@ -74,6 +74,11 @@ input[type=checkbox] { width: 24px; height: 24px; flex: none; accent-color: var(
 .btn:disabled { opacity: .5; cursor: default; }
 .screen > .btn.primary, form > .btn.primary, .picker > .btn { width: 100%; margin-top: 8px; }
 .icon-btn { min-width: 44px; min-height: 44px; border: 0; background: transparent; font-size: 1.5rem; color: var(--muted); cursor: pointer; }
+/* One tap log on Add rows (v90): a round + in the accent color, 44 px to tap, 36 px to see */
+.plus-btn { flex: none; display: inline-flex; align-items: center; justify-content: center; position: relative; color: var(--accent); font-weight: 600; line-height: 1; }
+.plus-btn::before { content: ''; position: absolute; inset: 4px; border: 2px solid var(--accent); border-radius: 50%; }
+.plus-btn:disabled { opacity: .5; cursor: default; }
+.toast.error .undo-text { color: var(--danger); }
 
 .msg { margin: 8px 0; padding: 8px 12px; border-radius: 10px; background: var(--card); border: 1px solid var(--line); }
 .msg.error { border-color: var(--danger); color: var(--danger); }

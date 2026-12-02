@@ -19,7 +19,7 @@ import { splitChart, macroBar } from './chart.js';
 import { renderGuide } from './guide-view.js';
 import { renderSetup } from './setup.js';
 import { renderAdmin } from './admin.js';
-import { renderSaved, deleteRecipe } from './saved.js';
+import { renderSaved } from './saved.js';
 import { renderRecipe } from './recipe.js';
 import { renderRecipes, renderRecipeView } from './recipes.js';
 import { renderCooking } from './cooking.js';
@@ -33,6 +33,7 @@ import { refreshLoggedControl, useSettings } from './refresh.js';
 import { startUpdates } from './update.js';
 import { loadPhotoConfig, photoThumb, recipeThumb } from './photo.js';
 import { showPhotoPrompt } from './photoprompt.js';
+import { plusButton, logFood, logRecipe, logGroupAgain } from './quicklog.js';
 import { tabOf, routeUrl, formatRoute, startRoute } from './routes.js';
 
 const main = document.getElementById('main');
@@ -561,9 +562,10 @@ function addScreen(root, params) {
       if (!r.length && remote && state.settings.full_claude === true && text.length <= MAX_AI_TEXT) {
         if (await claudeFallback(text, act.source, mine, h('div', null, empty, manual))) return;
       }
+      // + logs a result at once with the last amount, or the package's own serving for a new food (server side, v90)
       show(listBox, h('div', null, r.length ? h('ul', { class: 'list' }, r.map((f) => foodRow(foodTitle(f),
         (f.label_text || unitText(f.serving_amount, f.serving_unit)) + ' - ' + fmtNum(f.kcal, 0) + ' kcal',
-        () => go('picker', { foodId: f.id }), null, f, f.source))) : empty, r.length ? null : manual));
+        () => go('picker', { foodId: f.id }), ing ? null : plusButton(f.name, () => logFood(f, null, null, defaultMeal())), f, f.source))) : empty, r.length ? null : manual));
     } catch (e) { if (mine === searchSeq) show(listBox, message(e.message, 'error')); }
   }
 
@@ -621,7 +623,7 @@ function addScreen(root, params) {
     const want = tab;
     try {
       const meal = defaultMeal();  // sorts only: this meal's items come first
-      const node = want === 'recipes' ? await recipesList(meal) : want === 'yesterday' ? await yesterdayList() : await quickList(want, meal);
+      const node = want === 'recipes' ? await recipesList(meal) : want === 'yesterday' ? await yesterdayList() : await quickList(want, meal, !ing);
       if (want === tab && !q.value.trim()) show(listBox, node);
     } catch (e) { show(listBox, message(e.message, 'error')); }
   }
@@ -658,7 +660,8 @@ function paged(items, build) {
 }
 
 // Favorites with this meal's first (sortByMeal), never filtered. Past Foods (recent): every food, newest first.
-async function quickList(kind, meal) {
+// plus: each row gets the + that logs the amount it shows at once (v90); the ingredient finder has none.
+async function quickList(kind, meal, plus) {
   const all = (await api.quick(kind, localDate())).items;
   const items = kind === 'recent' ? all : sortByMeal(all, meal);
   if (!items.length) return message(emptyText(kind === 'recent' ? 'recent' : 'favorites'));
@@ -667,7 +670,9 @@ async function quickList(kind, meal) {
   return paged(items, (page) => h('ul', { class: 'list' }, page.map((it) => foodRow(foodTitle(it.food),
     useLast ? unitText(it.amount, it.unit) + ' - ' + fmtNum(it.kcal, 0) + ' kcal, ' + fmtNum(it.protein, 0) + ' g protein'
       : (it.food.label_text || unitText(it.food.serving_amount, it.food.serving_unit)) + ' - ' + fmtNum(it.food.kcal, 0) + ' kcal, ' + fmtNum(it.food.protein, 0) + ' g protein',
-    pickerOf({ food_id: it.food.id, amount: it.amount, unit: it.unit }), null, it.food, it.food.source))));
+    pickerOf({ food_id: it.food.id, amount: it.amount, unit: it.unit }),
+    plus ? plusButton(it.food.name, () => (useLast ? logFood(it.food, it.amount, it.unit, meal) : logFood(it.food, it.food.serving_amount, it.food.serving_unit, meal))) : null,
+    it.food, it.food.source))));
 }
 
 // Yesterday's items grouped under meal headings. Each opens with yesterday's meal preselected.
@@ -676,24 +681,23 @@ async function yesterdayList() {
   if (!items.length) return message(emptyText('yesterday'));
   const row = (it) => (isRecipeLog(it)  // a recipe log is one row and is logged again as one group
     ? foodRow(it.name, recipeAmountText(it.amount, it.unit) + ' - ' + fmtNum(it.kcal, 0) + ' kcal',
-      () => go('recipelog', { groupId: it.group_id, copy: true, meal: it.meal, nav: 'add' }), null, it, null, 'Recipe')
+      () => go('recipelog', { groupId: it.group_id, copy: true, meal: it.meal, nav: 'add' }), plusButton(it.name, () => logGroupAgain(it, it.meal)), it, null, 'Recipe')
     : foodRow(foodTitle(it.food), unitText(it.amount, it.unit) + ' - ' + fmtNum(it.kcal, 0) + ' kcal',
-      pickerOf({ food_id: it.food.id, amount: it.amount, unit: it.unit }, it.meal), null, it.food, it.food.source));
+      pickerOf({ food_id: it.food.id, amount: it.amount, unit: it.unit }, it.meal), plusButton(it.food.name, () => logFood(it.food, it.amount, it.unit, it.meal)), it.food, it.food.source));
   return paged(items, (page) => h('div', null, groupByMeal(page, 'Other').map((g) => h('div', null,
     h('h2', { class: 'group' }, g.label, h('span', null, fmtNum(g.kcal, 0) + ' kcal')),
     h('ul', { class: 'list' }, g.entries.map(row))))));
 }
 
-async function recipesList(meal) {  // my recipes and the ones shared with me; only my own get the delete button
+// My recipes and the ones shared with me. The + logs one serving at once (v90); the row opens the checklist. Delete lives on
+// the recipe screen and the card menu, not on a logging screen.
+async function recipesList(meal) {
   const [list] = await Promise.all([api.meals('all'), loadPhotoConfig()]);
   const all = list.meals;
   if (!all.length) return message(emptyText('recipes'));
   const rowOf = (m) => {
-    const del = m.mine === false ? null : h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Delete recipe ' + m.name, onclick: async () => {
-      try { if (await deleteRecipe(m, () => ctx.repaint())) await go('add', {}, true); } catch (e) { del.parentNode.appendChild(message(e.message, 'error')); }
-    } }, '×');
     const open = () => go('meal', { mealId: m.id });
-    return foodRow(m.name, [recipeSubText(m, fmtNum(m.kcal, 0)), ownerText(m)].filter(Boolean).join(' · '), open, del, null, null, null, recipeThumb(m));
+    return foodRow(m.name, [recipeSubText(m, fmtNum(m.kcal, 0)), ownerText(m)].filter(Boolean).join(' · '), open, plusButton(m.name, () => logRecipe(m, meal)), null, null, null, recipeThumb(m));
   };
   return paged(sortByMeal(sortRecipes(all, 'recent'), meal), (page) => h('ul', { class: 'list' }, page.map(rowOf)));
 }

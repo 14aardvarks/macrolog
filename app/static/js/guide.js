@@ -5,6 +5,8 @@ export const GUIDE_TITLE = 'How to Use Macrolog';
 export const GUIDE = [
   { heading: 'Logging a Food', bullets: [
     'Tap Add, then pick from Favorites, Yesterday or Recipes.',
+    'Tap + on a row to log it at once with the amount shown.',
+    'Undo in the notice takes a log back.',
     'Top to bottom: Enter Manually, Scan Barcode, Search, Source.',
     'Scan Barcode starts the camera at once.',
     'No camera? Take a photo of the barcode, or type the digits under it.',

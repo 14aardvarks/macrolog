@@ -389,6 +389,14 @@ export function sortByMeal(items, meal) {
   return list.map((it, i) => ({ it, i })).sort((x, y) => count(y.it) - count(x.it) || rank(x.it) - rank(y.it) || x.i - y.i).map((x) => x.it);
 }
 
+// One tap logging (v90). The toast after a + on an Add row: 'Logged "Oatmeal" (1 cup) to Breakfast.', without the meal part
+// when there is none, and the + button's accessible name.
+export function loggedText(name, amount, meal) {
+  const a = String(amount || '').trim();
+  return 'Logged "' + String(name || 'it') + '"' + (a ? ' (' + a + ')' : '') + (MEALS.includes(meal) ? ' to ' + MEAL_LABELS[meal] : '') + '.';
+}
+export const plusLabel = (name) => 'Log ' + String(name || 'this') + ' now';
+
 // Paging for long lists: the first `shown` items and how many are left.
 export const PAGE_SIZE = 20;
 export function pageOf(items, shown) {
