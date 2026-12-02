@@ -74,3 +74,24 @@ def test_recent_takes_a_limit(a):
         log(a, food(a, {**BREAD, "name": f"Bread {i}"}), 1)
     assert len(a.get("/api/quick/recent", params={"limit": 2}).json()["items"]) == 2
     assert len(a.get("/api/quick/recent", params={"limit": 500}).json()["items"]) == 3
+
+
+# ---------- Quick Add (v96): Calories alone is enough for a custom food ----------
+
+def test_calories_alone_make_a_food_of_one_serving_with_zero_macros(a):
+    r = a.post("/api/foods", json={"source": "custom", "name": "Office cookie", "kcal": 220})
+    assert r.status_code == 200, r.text
+    f = r.json()
+    assert (f["serving_amount"], f["serving_unit"], f["kcal"]) == (1, "serving", 220)
+    assert (f["carbs"], f["protein"], f["fat"]) == (0, 0, 0) and f["kcal_estimated"] is False
+    e = a.post("/api/entries", json={"food_id": f["id"], "meal": "snack"}).json()
+    assert (e["amount"], e["unit"], e["kcal"]) == (1, "serving", 220)
+
+
+def test_a_blank_macro_is_zero_only_when_calories_are_given(a):
+    f = a.post("/api/foods", json={"source": "custom", "name": "Shake", "serving_amount": 1, "serving_unit": "cup", "kcal": 180, "protein": 30}).json()
+    assert (f["carbs"], f["protein"], f["fat"]) == (0, 30, 0)
+    r = a.post("/api/foods", json={"source": "custom", "name": "Nothing", "serving_amount": 1, "serving_unit": "cup", "protein": 30})
+    assert r.status_code == 400 and "carbs" in r.text  # no calories: the macros are needed to estimate them
+    r = a.post("/api/foods", json={"source": "custom", "name": "Half", "serving_unit": "cup", "kcal": 10})
+    assert r.status_code == 400  # a unit without an amount is still an error; only both blank mean one serving

@@ -15,6 +15,7 @@ export const GUIDE = [
     'No camera? Take a photo of the barcode, or type the digits under it.',
     'Scan Label photographs a nutrition label and Claude reads it.',
     'Check the values, then Save and Log logs one serving.',
+    'Enter Manually needs only a name and calories. Blank macros count as 0.',
     'Set the amount, then tap Log.',
     'Tap x on a Today row to remove it. Undo in the notice brings it back.',
   ] },

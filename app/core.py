@@ -417,6 +417,9 @@ def normalize_food(raw: dict, sources: tuple = SOURCES) -> dict:
         raise bad("name is required")
     source = raw.get("source") or "custom"
     pick(source, sources, "source")
+    blank = lambda k: raw.get(k) in (None, "")  # noqa: E731
+    if blank("serving_unit") and blank("serving_amount"):  # Quick Add (v96): no serving given is one serving
+        raw = {**raw, "serving_unit": units.SERVING, "serving_amount": 1}
     try:
         unit = units.parse_unit(raw.get("serving_unit"))
     except ValueError as e:
@@ -430,8 +433,10 @@ def normalize_food(raw: dict, sources: tuple = SOURCES) -> dict:
             "label_text": " ".join(str(raw.get("label_text") or "").split()) or f"{amount:g} {unit}"}
     for key in MICROS:
         food[key] = number(raw.get(key), key, optional=True)
-    for key in MACROS[1:]:
-        food[key] = number(raw.get(key), key)
+    kcal_given = not blank("kcal")
+    for key in MACROS[1:]:  # with calories given, a blank macro counts as 0 (Quick Add, v96); without, all three are needed
+        v = number(raw.get(key), key, optional=kcal_given)
+        food[key] = 0.0 if v is None else v
     food["kcal"] = number(raw.get("kcal"), "kcal", optional=True)
     food["kcal_estimated"] = bool(raw.get("kcal_estimated")) and food["kcal"] is not None and source in PARSED_SOURCES  # only lookup sets it
     if food["kcal"] is None:  # blank calories: estimate from the macros (units.resolve_kcal), marked as an estimate

@@ -189,7 +189,7 @@ GET  /api/foods/barcode/{code} -> {"food": Food|None, "note","valid","can_ask_ai
 GET  /api/foods/search?q=&remote=&source= -> {"results": [Food...]}   # order: user's favorites, local foods matching, then remote; every result saved/cached and has id
         # source all (default): local foods of any source, remote = lookup.search (USDA) then lookup.search_off (both at once);
         # off or fdc: favorites, local foods and remote results of that source only; anything else 400. remote=0 skips the network.
-POST /api/foods                -> Food    # create custom or AI-confirmed food (source "custom" or "ai"); validates numbers >= 0
+POST /api/foods                -> Food    # create custom or AI-confirmed food (source "custom" or "ai"); validates numbers >= 0; since v96 with kcal given a blank carbs, protein or fat is 0, and no serving_amount and no serving_unit mean 1 serving
 GET  /api/foods/{id}           -> Food + {"units": units.available_units(food), "last": {"amount","unit"}|null, "favorite": bool}
 POST /api/entries   {food_id, amount, unit, day?, meal?} -> entry     # meal in breakfast|lunch|dinner|snack|dessert|null; updates last_used
 PATCH /api/entries/{id} {amount?, unit?, meal?}   DELETE /api/entries/{id} -> {"deleted": id, "undo": token}   # only own entries; undo puts it back (POST /api/undo, v86)
@@ -458,7 +458,7 @@ Screens: Login, Today, Add, Recipes, Picker, Claude fallback, Settings. Bottom n
   the bottom nav and there is no Type button (see Picker Sticky Footer).
 - Lookup failure: show "Not Found" with two buttons, "Ask Claude" (only if can_ask_ai; since v95 "Photograph the Label", see Label Reading in Three Taps) and "Enter Manually". Ask Claude suggests photographing the NUTRITION
   LABEL (optionally with the barcode in the same photo), resizes images client side (max 1280 px, JPEG 0.8), uploads, shows the draft in an editable form
-  with any warnings, and only saves via POST /api/foods after the user taps Save and Continue (that tap is the check since v89; no checkbox).
+  with any warnings, and only saves via POST /api/foods after the user taps Save and Continue (that tap is the check since v89; no checkbox; since v95 Save and Log or Save and Choose Amount).
 - Add (superseded by Search as You Type, v93: no Source select, no Search button, an Ask Claude row): a Source select (labelled Source, above the search box: All Sources, Open Food Facts, USDA, Claude; util.js `SEARCH_SOURCES`, `searchSources`, `startSource`; Claude is left out while ai_allow_lookup is off;
   it starts at the per user Display setting Default Search Source (All Sources by default), and a change here lasts for the session,
   `searchAction`, `searchHint`) picks where the search box looks and is remembered for the session (state.source). All Sources is the
@@ -1486,3 +1486,18 @@ GET    /api/photos/{name}  -> image/jpeg, Cache-Control "private, max-age=315360
 - Taps for an unknown barcode: Scan, Photograph the Label, the photo, Save and Log (was Scan, Ask Claude, Choose Photos, Read
   Label, Save and Continue, Log). From Add with no barcode: Scan Label, the photo, Save and Log.
 - Tests: tests/ui/label.test.mjs. Shell cache macrolog-shell-v95.
+
+## Enter Manually Is Short (v96, simplification phase 2, logging audit P10)
+- A new food typed by hand (foodform.js, not Edit Food and not a Claude draft) shows Name, Calories, then Carbs, Protein and Fat
+  (placeholder 0), then one closed More Details section (open when the form came with a barcode) holding the serving (prefilled 1
+  serving), label text, brand, fiber, weight, volume, barcode and the nested More Nutrients. The Name box is focused, and empty
+  boxes are marked only after a try. Edit Food and Claude drafts keep every box in view.
+- Name and Calories are enough (a calorie only Quick Add). Carbs, Protein and Fat are required only while Calories is blank (they
+  estimate it); with Calories, a blank one is sent blank and stored as 0. With nothing for the calories at all the error asks for
+  Calories per serving. Errors read "Check name, Calories per serving." (no colon).
+- Server (core.py `normalize_food`): with kcal given, a missing or blank carbs, protein or fat is 0 (without kcal they stay
+  required); a missing serving_amount and serving_unit together mean 1 serving. 0 rather than unknown, so totals need no change.
+- Buttons: the same as a Claude draft (v95): Meal and Save and Log in the sticky footer (save, log one serving, Today with Undo),
+  Save and Choose Amount (save, then the picker). In a recipe flow the one button is Save and Continue (to the picker). The Meal
+  stays in the footer next to Save and Log, the same place as on the picker, instead of a field in the form.
+- Tests: tests/test_quick_log.py, tests/ui/label.test.mjs. Shell cache macrolog-shell-v96.

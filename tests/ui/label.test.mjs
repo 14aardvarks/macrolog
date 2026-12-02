@@ -26,3 +26,12 @@ test('a new Claude food saves and logs in one tap from a sticky footer', () => {
   assert.ok(f.includes('await logFood(food, null, null, meal,'));
   assert.ok(!/[—]/.test(f));
 });
+
+test('Enter Manually is short: name and calories first, the rest in More Details', () => {
+  const f = js('foodform.js');
+  assert.ok(f.includes('const short = !edit && !fromAi;'));
+  assert.ok(f.includes("h('summary', null, 'More Details')"));
+  assert.ok(f.includes("'Name and calories are enough. Values are for one serving.'"));
+  assert.ok(f.includes("const logNow = !edit && !forRecipe;"));
+  assert.ok(!f.includes("'Check: '"));
+});
