@@ -456,7 +456,7 @@ Screens: Login, Today, Add, Recipes, Picker, Claude fallback, Settings. Bottom n
   (label's own unit selected first), live macros from /api/preview (debounced, show "estimated" when flagged), favorite star, meal selector,
   one Log button. Tapping the number lets the user type an exact value. Since v87 the Meal select and Log sit in a sticky footer above
   the bottom nav and there is no Type button (see Picker Sticky Footer).
-- Lookup failure: show "Not Found" with two buttons, "Ask Claude" (only if can_ask_ai) and "Enter Manually". Ask Claude suggests photographing the NUTRITION
+- Lookup failure: show "Not Found" with two buttons, "Ask Claude" (only if can_ask_ai; since v95 "Photograph the Label", see Label Reading in Three Taps) and "Enter Manually". Ask Claude suggests photographing the NUTRITION
   LABEL (optionally with the barcode in the same photo), resizes images client side (max 1280 px, JPEG 0.8), uploads, shows the draft in an editable form
   with any warnings, and only saves via POST /api/foods after the user taps Save and Continue (that tap is the check since v89; no checkbox).
 - Add (superseded by Search as You Type, v93: no Source select, no Search button, an Ask Claude row): a Source select (labelled Source, above the search box: All Sources, Open Food Facts, USDA, Claude; util.js `SEARCH_SOURCES`, `searchSources`, `startSource`; Claude is left out while ai_allow_lookup is off;
@@ -1466,3 +1466,23 @@ GET    /api/photos/{name}  -> image/jpeg, Cache-Control "private, max-age=315360
   Table" or "Show as List"), still saving today_view; it shows only with entries and the Table View switch on. Empty Today says
   "Nothing logged yet. Tap Scan, or Add in the tab bar.".
 - Tests: tests/test_static_shell.py, tests/ui/today.test.mjs. Shell cache macrolog-shell-v94.
+
+## Label Reading in Three Taps (v95, simplification phase 2, logging audit P9)
+- ai.js `labelPhotoButton(text, onFiles, cls)`: a label.btn holding a visually hidden file input (accept image/*, multiple). One
+  tap opens the camera or library; choosing up to LABEL_MAX (3) photos calls onFiles at once. app.js `ctx.readLabel(files,
+  barcode?)` keeps the files in state.labelFiles (never in history) and opens the `ai` screen, which takes them with
+  `ctx.takeLabelFiles()` and sends them at once (POST /api/ai/label), so there is no Read Label button and no photo list.
+- Entry points: Scan Label beside Scan Barcode on Add (also in the ingredient finder), shown while aiFeature(status, 'label');
+  Photograph the Label as the main button of Not Found when can_ask_ai (with the barcode); a quiet Read the Label With Claude link
+  at the end of the Scan screen (scan.js, after its own /api/ai/status); the Start Screen Ask Claude still opens the `ai` screen.
+- The `ai` screen ("Read a Label", Claude badge): the photo button (Photograph the Label) and Enter Manually; the note and barcode
+  fields sit in a closed Add a Note details. While reading, the button is dimmed (.busy, aria-disabled) and the status says
+  Preparing, then Claude is reading the label. An error leaves the screen ready to try again.
+- The draft form for a new Claude food (label or typed estimate), outside a recipe flow: the Meal select and Save and Log sit in the
+  sticky footer (dom.js `stickyActions`, like the picker). Save and Log is POST /api/foods, then POST /api/entries without amount
+  (one label serving, core.py `last_pick`), then Today with the Logged toast and Undo (js/quicklog.js `logFood`); if the log fails
+  the picker opens for the saved food. Save and Choose Amount (a quiet second submit) saves and opens the picker as before. In a
+  recipe flow the single Save and Continue stays. Warnings stay at the top. At 390 x 844 Save and Log is at y 731 without a scroll.
+- Taps for an unknown barcode: Scan, Photograph the Label, the photo, Save and Log (was Scan, Ask Claude, Choose Photos, Read
+  Label, Save and Continue, Log). From Add with no barcode: Scan Label, the photo, Save and Log.
+- Tests: tests/ui/label.test.mjs. Shell cache macrolog-shell-v95.

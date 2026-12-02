@@ -1,5 +1,5 @@
 import { api } from './api.js';
-import { h, field, message, show, loadImage, sourceBadge } from './dom.js';
+import { h, field, message, show, loadImage, sourceBadge, cameraIcon } from './dom.js';
 import { fitSize, aiFeature, aiFeatureOff } from './util.js';
 import { renderFoodForm } from './foodform.js';
 
@@ -26,42 +26,49 @@ export function showDraft(root, r, ctx, described) {
   renderFoodForm(root, { draft: r.draft, warnings: r.warnings, barcode: r.barcode, described }, ctx);
 }
 
+// A file input dressed as a button (v95): one tap opens the camera or the photo library, and choosing up to LABEL_MAX photos hands
+// them to onFiles at once, with no separate Read Label tap.
+export const LABEL_MAX = 3;
+export function labelPhotoButton(text, onFiles, cls) {
+  const input = h('input', { type: 'file', accept: 'image/*', multiple: '', class: 'visually-hidden', onchange: () => {
+    const chosen = Array.prototype.slice.call(input.files || [], 0, LABEL_MAX);
+    input.value = '';
+    if (chosen.length) onFiles(chosen);
+  } });
+  return h('label', { class: cls || 'btn primary' }, cameraIcon(), text, input);
+}
+
 // params: { barcode? } for a label read, or { draft, warnings, cost } to check a text estimate from the Add search.  ctx: { go, back }
+// Photos chosen before this screen (Scan Label on Add, Photograph the Label on Not Found) come through ctx.takeLabelFiles() and are
+// sent at once (v95), so a label is read in three taps: the button, the photo, Save and Log.
 export async function renderAi(root, params, ctx) {
   if (params.draft) { showDraft(root, params, ctx, true); return; }
   let st = null;
   try { st = await api.aiStatus(); } catch (e) { st = { enabled: false }; }
+  const waiting = ctx.takeLabelFiles ? ctx.takeLabelFiles() : null;
   const manualBtn = h('button', { class: 'btn', type: 'button', onclick: () => ctx.go('manual', { barcode: params.barcode }) }, 'Enter Manually');
   if (!aiFeature(st, 'label')) {
-    root.appendChild(h('section', { class: 'screen' }, h('h1', null, 'Ask Claude ', sourceBadge('ai')),
+    root.appendChild(h('section', { class: 'screen' }, h('h1', null, 'Read a Label ', sourceBadge('ai')),
       message((aiFeatureOff(st, 'label') ? 'Claude photo label reading is turned off on this server.' : 'Claude is not set up on this server.')
         + ' You can still enter the food by hand.'), manualBtn));
     return;
   }
-  const files = h('input', { type: 'file', accept: 'image/*', multiple: '', class: 'visually-hidden', onchange: onFiles });
-  const list = h('p', { class: 'sub' }, 'No photos chosen.');
   const hint = field('Note for Claude (optional)', { autocomplete: 'off', placeholder: 'e.g. per 1 cup prepared' });
   const code = field('Barcode (optional)', { inputmode: 'numeric', value: params.barcode || '' });
   const status = h('div', { 'aria-live': 'polite' });
-  const go = h('button', { class: 'btn primary', type: 'button', disabled: true, onclick: send }, 'Read Label');
-  let chosen = [];
+  const photo = labelPhotoButton('Photograph the Label', send);
 
   root.appendChild(h('section', { class: 'screen' },
     h('div', { class: 'bar' }, h('button', { class: 'btn ghost', type: 'button', onclick: ctx.back }, 'Back')),
-    h('h1', null, 'Ask Claude ', sourceBadge('ai')),
+    h('h1', null, 'Read a Label ', sourceBadge('ai')),
     h('p', { class: 'sub' }, 'Photograph the nutrition label. If you can, get the barcode in the same photo. Up to 3 photos.'),
-    h('label', { class: 'btn' }, 'Choose or Take Photos', files), list, hint, code, status,
-    h('div', { class: 'row wrap' }, go, manualBtn)));
+    h('details', { class: 'more label-note' }, h('summary', null, 'Add a Note'), hint, code),
+    h('div', { class: 'row wrap' }, photo, manualBtn), status));
 
-  function onFiles() {
-    chosen = Array.prototype.slice.call(files.files || [], 0, 3);
-    list.textContent = chosen.length ? chosen.length + ' photo(s): ' + chosen.map((f) => f.name).join(', ') : 'No photos chosen.';
-    go.disabled = !chosen.length;
-  }
-
-  async function send() {
-    go.disabled = true;
-    show(status, message('Preparing photos...'));
+  async function send(chosen) {
+    photo.classList.add('busy');
+    photo.setAttribute('aria-disabled', 'true');
+    show(status, message('Preparing ' + (chosen.length === 1 ? 'the photo' : chosen.length + ' photos') + '...'));
     try {
       const form = new FormData();
       for (let i = 0; i < chosen.length; i++) form.append('images', await toJpeg(chosen[i]), 'label' + (i + 1) + '.jpg');
@@ -73,8 +80,10 @@ export async function renderAi(root, params, ctx) {
       root.textContent = '';
       showDraft(root, { ...r, barcode: bc }, ctx, false);
     } catch (e) {
-      go.disabled = false;
+      photo.classList.remove('busy');
+      photo.removeAttribute('aria-disabled');
       show(status, message(e.message, 'error'));
     }
   }
+  if (waiting && waiting.length) send(waiting);
 }

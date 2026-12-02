@@ -13,6 +13,8 @@ export const GUIDE = [
     'Top to bottom: Scan Barcode, the search box, then Enter Manually and My Foods.',
     'Scan Barcode starts the camera at once.',
     'No camera? Take a photo of the barcode, or type the digits under it.',
+    'Scan Label photographs a nutrition label and Claude reads it.',
+    'Check the values, then Save and Log logs one serving.',
     'Set the amount, then tap Log.',
     'Tap x on a Today row to remove it. Undo in the notice brings it back.',
   ] },

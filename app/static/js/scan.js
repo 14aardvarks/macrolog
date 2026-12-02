@@ -1,5 +1,7 @@
 import { h, show, message, loadImage } from './dom.js';
-import { digitsOnly, fitSize } from './util.js';
+import { digitsOnly, fitSize, aiFeature } from './util.js';
+import { api } from './api.js';
+import { labelPhotoButton } from './ai.js';
 
 const FORMATS = ['ean_13', 'ean_8', 'upc_a', 'upc_e'];
 let zxingPromise = null;
@@ -113,6 +115,12 @@ export function renderScan(root, ctx, opts = {}) {
   const fileIn = h('input', { type: 'file', accept: 'image/*', class: 'visually-hidden', onchange: onFile });
   const fileBtn = h('label', { class: 'btn' }, 'Upload a Photo', fileIn);
   const below = h('div', { class: 'row wrap' }, startBtn, fileBtn);
+  // No barcode, or not found? Read the label with Claude instead (v95): one tap opens the camera, shown only while it is usable.
+  const labelLink = ctx.readLabel ? labelPhotoButton('Read the Label With Claude', (files) => { dispose(); ctx.readLabel(files); }, 'link-btn label-link') : null;
+  if (labelLink) {
+    labelLink.hidden = true;
+    api.aiStatus().then((st) => { labelLink.hidden = !aiFeature(st, 'label'); }, () => {});
+  }
 
   // The photo button sits over the camera view while the camera runs, and below the message otherwise.
   function placePhotoBtn(overCamera) {
@@ -125,7 +133,7 @@ export function renderScan(root, ctx, opts = {}) {
     h('h1', null, 'Scan Barcode'),
     camBox, status, below,
     h('h2', null, 'Type the Digits'),
-    barcodeForm(found)));
+    barcodeForm(found), labelLink));
 
   function stop() {
     clearTimeout(timer);

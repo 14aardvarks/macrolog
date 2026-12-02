@@ -1,8 +1,9 @@
 import { api } from './api.js';
-import { h, field, message, show, select, sourceLine, kcalCue } from './dom.js';
+import { h, field, message, show, select, sourceLine, kcalCue, stickyActions } from './dom.js';
 import { refreshControl } from './refresh.js';
 import { photoSection } from './photo.js';
 import { foodUndo } from './saved.js';
+import { logFood } from './quicklog.js';
 import { deletedFoodText } from './trash.js';
 import { sentence, canLookUp, aiMicrosText, parseDecimal, fmtAmount, MEALS, MEAL_LABELS, guessMeal, MICROS } from './util.js';
 
@@ -43,7 +44,14 @@ export function renderFoodForm(root, opts, ctx) {
   const mealOpts = [{ value: 'none', label: MEAL_LABELS.none }, ...MEALS.map((m) => ({ value: m, label: MEAL_LABELS[m] }))];
   const mealSel = select(mealOpts, (ctx.settings && ctx.settings.default_meal) || guessMeal(new Date().getHours()), { 'aria-label': 'Meal' });
   const status = h('div', { 'aria-live': 'polite' });
-  const saveBtn = h('button', { class: 'btn primary', type: 'submit' }, edit ? 'Save Changes' : fromAi ? 'Save and Continue' : 'Save Food');
+  // A new food from Claude (v95) saves and logs one label serving in one tap: Save and Log, then Today with Undo. Save and Choose
+  // Amount saves and opens the picker as before. While a recipe borrows the finder there is only Save and Continue (to the picker).
+  const forRecipe = !!(ctx.recipe && (ctx.recipe.adding || ctx.recipe.picking != null));
+  const logNow = !edit && !forRecipe && fromAi;
+  let mode = 'log';
+  const saveBtn = h('button', { class: 'btn primary', type: 'submit', onclick: () => { mode = 'log'; } },
+    edit ? 'Save Changes' : logNow ? 'Save and Log' : fromAi ? 'Save and Continue' : 'Save Food');
+  const pickBtn = logNow ? h('button', { class: 'btn ghost save-pick', type: 'submit', onclick: () => { mode = 'pick'; } }, 'Save and Choose Amount') : null;
   const warns = (opts.warnings || []).map((w) => h('li', null, sentence(w)));
 
   const form = h('form', { class: 'screen', novalidate: '', onsubmit: submit },
@@ -70,8 +78,10 @@ export function renderFoodForm(root, opts, ctx) {
     f.barcode,
     edit ? (canLookUp(edit) ? refreshControl(edit, fillBlanks).el
       : h('p', { class: 'sub' }, 'Nothing to look up. Add a barcode to fill blank nutrients from Open Food Facts or USDA.')) : null,
-    edit ? null : h('label', { class: 'field' }, h('span', null, 'Meal when you log it'), mealSel),
-    status, saveBtn,
+    // Save and Log sits in the sticky footer with the Meal, like the picker's Log (v95), so it never needs a scroll.
+    logNow ? null : edit ? null : h('label', { class: 'field' }, h('span', null, 'Meal when you log it'), mealSel),
+    logNow ? pickBtn : null,
+    logNow ? stickyActions(status, mealSel, saveBtn) : [status, saveBtn],
     edit ? h('button', { class: 'btn danger', type: 'button', onclick: remove }, 'Delete Food') : null);
   root.appendChild(form);
   markEmpty();
@@ -115,6 +125,7 @@ export function renderFoodForm(root, opts, ctx) {
     if (bad.length) { show(status, message('Check: ' + bad.join(', ') + '.', 'error')); return; }
     // A Claude draft saves with one tap (v89): Save and Continue is the check. The Claude badge and Estimate tag mark the food.
     saveBtn.disabled = true;
+    if (pickBtn) pickBtn.disabled = true;
     try {
       if (edit) {
         await api.patchFood(edit.id, locked ? { name: out.name, brand: out.brand, barcode: out.barcode, label_text: out.label_text } : out);
@@ -122,9 +133,18 @@ export function renderFoodForm(root, opts, ctx) {
         return;
       }
       const food = await api.createFood(out);
-      ctx.go('picker', { foodId: food.id, meal: mealSel.value === 'none' ? null : mealSel.value });
+      const meal = mealSel.value === 'none' ? null : mealSel.value;
+      if (logNow && mode === 'log') {  // one label serving (the server's choice for a food never logged), then Today with Undo
+        let first = true;
+        try {
+          await logFood(food, null, null, meal, () => { if (first) { first = false; return ctx.go('today', {}, true); } return ctx.repaint(); });
+        } catch (e) { ctx.go('picker', { foodId: food.id, meal }); }  // saved but not logged: the picker logs it
+        return;
+      }
+      ctx.go('picker', { foodId: food.id, meal });
     } catch (err) {
       saveBtn.disabled = false;
+      if (pickBtn) pickBtn.disabled = false;
       show(status, message(err.message, 'error'));
     }
   }

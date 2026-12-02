@@ -13,7 +13,7 @@ import { menuButton } from './menu.js';
 import { todayView } from './tablemodel.js';
 import { renderPicker } from './picker.js';
 import { renderScan } from './scan.js';
-import { renderAi } from './ai.js';
+import { renderAi, labelPhotoButton } from './ai.js';
 import { autoClaude } from './notice.js';
 import { renderFoodForm } from './foodform.js';
 import { splitChart, macroBar } from './chart.js';
@@ -39,7 +39,7 @@ import { tabOf, routeUrl, formatRoute, startRoute } from './routes.js';
 
 const main = document.getElementById('main');
 const nav = document.getElementById('nav');
-const state = { user: null, settings: { start_screen: 'today', default_meal: null, use_last: true, amount_format: 'fraction', full_claude: false }, display: DEFAULT_DISPLAY, cleanup: null, depth: 0, draft: null, recipe: null, addQuery: '', aiSt: null, claude: null, fallback: null,
+const state = { user: null, settings: { start_screen: 'today', default_meal: null, use_last: true, amount_format: 'fraction', full_claude: false }, display: DEFAULT_DISPLAY, cleanup: null, depth: 0, draft: null, recipe: null, addQuery: '', labelFiles: null, aiSt: null, claude: null, fallback: null,
   importInput: null, importDraft: null, importBase: 0, proposals: {}, walks: {}, matchFocus: null, hold: null };  // Import Recipe and matching on the recipe screen  // addQuery (the last Add search), aiSt (last /api/ai/status) and claude (last Claude estimate) live for the session only
 const FINDER = ['add', 'picker', 'scan', 'lookup', 'manual', 'ai'];  // screens New Recipe and the recipe screen's Search Another borrow from Add
 
@@ -66,6 +66,9 @@ const ctx = {
     return state.display;
   },
   lookup: (code) => go('lookup', { code }),
+  // Label photos chosen on Add or Not Found wait here for the Claude screen, which sends them at once (v95). Files never go in history.
+  readLabel(files, barcode) { state.labelFiles = files; return go('ai', barcode ? { barcode } : {}); },
+  takeLabelFiles() { const f = state.labelFiles; state.labelFiles = null; return f; },
   // Recipes tab buttons. Import remembers where it started so Save Recipe and Cancel come back to the Recipes tab.
   newRecipe: () => { state.recipe = newRecipeDraft(); return go('recipe', {}); },
   importRecipe: () => { state.importBase = state.depth; return go('import', {}); },
@@ -537,7 +540,11 @@ function addScreen(root, params) {
   const claudeFirst = state.display.search_source === 'ai';
   const dbSource = ctx.flow.searchSource();  // all, off or fdc
   let aiOn = null;  // null until /api/ai/status answers
-  const loadAi = () => api.aiStatus().then((st) => { state.aiSt = st; aiOn = aiFeature(st, 'lookup'); }, () => { aiOn = false; });
+  // Scan Label (v95): one tap opens the camera, the photo goes straight to Claude. Shown while label reading is usable for me.
+  const labelBtn = labelPhotoButton('Scan Label', (files) => ctx.readLabel(files), 'btn scan-btn label-btn');
+  labelBtn.hidden = !aiFeature(state.aiSt, 'label');
+  const loadAi = () => api.aiStatus().then((st) => { state.aiSt = st; aiOn = aiFeature(st, 'lookup'); labelBtn.hidden = !aiFeature(st, 'label'); },
+    () => { aiOn = false; });
   let lastRemote = null;  // the text last sent to the databases, so the pause after Enter does not send it again
 
   // remote false: own foods only (short text while typing); true: the databases too.
@@ -651,7 +658,7 @@ function addScreen(root, params) {
     ing ? h('h1', null, matching ? 'Find Ingredient' : 'Add Ingredient') : null,
     matching && matching.label ? h('p', { class: 'sub' }, 'For: ' + matching.label) : null,
     h('div', { class: 'row add-scan' },
-      h('button', { class: 'btn primary scan-btn', type: 'button', onclick: () => go('scan', { autostart: true }) }, cameraIcon(), 'Scan Barcode')),
+      h('button', { class: 'btn primary scan-btn', type: 'button', onclick: () => go('scan', { autostart: true }) }, cameraIcon(), 'Scan Barcode'), labelBtn),
     h('form', { class: 'add-search', role: 'search', onsubmit: (e) => { e.preventDefault(); liveSearch.cancel(); search(true); } }, q),
     h('div', { class: 'add-links' }, h('button', { class: 'link-btn', type: 'button', onclick: () => go('manual', {}) }, 'Enter Manually'),
       ing ? null : h('button', { class: 'link-btn', type: 'button', onclick: () => go('saved') }, 'My Foods')),
@@ -746,7 +753,8 @@ async function lookupScreen(root, params) {
   root.appendChild(h('section', { class: 'screen' }, h('h1', null, 'Not Found'),
     h('p', { class: 'sub' }, sentence(r.note) || 'No product matched ' + params.code + '.'),
     h('div', { class: 'row wrap' },
-      r.can_ask_ai ? h('button', { class: 'btn primary', type: 'button', onclick: () => go('ai', { barcode: params.code }) }, 'Ask Claude') : null,
+      // Photograph the Label is the file input itself: the camera opens at once and the photo goes to Claude with the barcode (v95)
+      r.can_ask_ai ? labelPhotoButton('Photograph the Label', (files) => ctx.readLabel(files, params.code)) : null,
       h('button', { class: 'btn', type: 'button', onclick: () => go('manual', { barcode: params.code }) }, 'Enter Manually'),
       h('button', { class: 'btn ghost', type: 'button', onclick: ctx.back }, 'Back')),
     state.settings.full_claude === true ? await describeOffer(params.code) : null));

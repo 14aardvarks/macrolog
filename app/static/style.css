@@ -831,3 +831,11 @@ body.has-undo main { padding-bottom: 96px; }  /* room to scroll the last rows ab
   .macro-box .track { grid-column: 1; height: 8px; margin: 2px 0; }
   .macro-box .bar-left { grid-column: 2; font-size: .8125rem; }
 }
+/* Label reading (v95): Scan Label beside Scan Barcode on Add, a quiet link on the Scan screen, Add a Note folded */
+.label-btn[hidden], .label-link[hidden] { display: none !important; }
+.row.add-scan > .label-btn { flex: 1 1 0; justify-content: center; gap: 8px; }
+.label-link { display: inline-flex; align-items: center; gap: 6px; margin: 12px 0 0; }
+.label-link .icon { width: 18px; height: 18px; }
+label.btn.busy { opacity: .5; pointer-events: none; }
+.label-note { margin: 8px 0; }
+.btn.save-pick { width: 100%; margin-top: 4px; }
