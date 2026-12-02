@@ -1,4 +1,4 @@
-import { sentence, sourceLabel, kcalEstimated, KCAL_ESTIMATE_CUE, isEstimate, checkList, checkSummary, estimateList, estimateSummary, weightTag, tagGrams } from './util.js';
+import { AUTOSAVE_MS, sentence, sourceLabel, kcalEstimated, KCAL_ESTIMATE_CUE, isEstimate, checkList, checkSummary, estimateList, estimateSummary, weightTag, tagGrams } from './util.js';
 
 // Tiny DOM helpers. Text always goes through textContent / text nodes, never innerHTML.
 
@@ -213,4 +213,34 @@ export function extLink(href, text) {
 export function stickyActions(status, mealSel, btn) {
   return h('div', { class: 'sticky-actions' }, status,
     h('div', { class: 'sticky-row' }, mealSel ? h('label', { class: 'sticky-meal' }, h('span', { class: 'sticky-cap' }, 'Meal'), mealSel) : null, btn));
+}
+
+// Autosave for a typed box (Settings, v101): run(text) after AUTOSAVE_MS without typing, and at once on change or blur. A text that
+// was already saved is not sent again. run may return false (the text was not valid, so nothing was saved): the same text then
+// saves on the next try. Returns { flush, reset(text) } (reset marks a text as saved without sending it).
+export function autoSave(input, run, ms) {
+  let last = input.value;
+  let timer = null;
+  const fire = () => {
+    if (timer) clearTimeout(timer);
+    timer = null;
+    const v = input.value;
+    if (v === last) return;
+    last = v;
+    Promise.resolve().then(() => run(v)).then((ok) => { if (ok === false && last === v) last = null; }, () => { if (last === v) last = null; });
+  };
+  input.addEventListener('input', () => { if (timer) clearTimeout(timer); timer = setTimeout(fire, ms == null ? AUTOSAVE_MS : ms); });
+  input.addEventListener('change', fire);
+  input.addEventListener('blur', fire);
+  return { flush: fire, reset(v) { last = v; } };
+}
+
+// A switch (checkbox) with its label. onChange(on) saves; when it rejects, the box goes back. hint: an id of a line that
+// describes it.
+export function switchRow(id, label, checked, onChange, hint) {
+  const box = h('input', { type: 'checkbox', id, checked, 'aria-describedby': hint || null, onchange: () => {
+    const on = box.checked;
+    Promise.resolve(onChange(on)).catch(() => { box.checked = !on; });
+  } });
+  return h('div', { class: 'switch-row' }, h('label', { for: id }, box, h('span', null, label)));
 }

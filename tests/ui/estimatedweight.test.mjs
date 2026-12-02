@@ -2,7 +2,8 @@
 // import review's typical weight before matching, and the grams typed in the tag.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { weightTag, estimateList, estimateSummary, unitPreviewText, tagGrams, WEIGHT_SOURCE_WORDS, ESTIMATE_HELP } from '../../app/static/js/util.js';
+import { weightTag, estimateList, estimateSummary, unitPreviewText, tagGrams, WEIGHT_SOURCE_WORDS } from '../../app/static/js/util.js';
+import { GUIDE } from '../../app/static/js/guide.js';
 
 const row = (o) => ({ id: 1, food: { name: 'garlic' }, src: { name: 'garlic', unit: 'clove' }, amount: 2, unit: 'clove', check: false, ...o });
 
@@ -59,7 +60,7 @@ test('grams typed in the tag', () => {
   assert.equal(tagGrams('200000'), null);
 });
 
-test('words, settings hint and cost label', () => {
+test('words for each weight source, and the guide explains Estimated Weight (moved out of Settings in v101)', () => {
   assert.deepEqual(['fdc', 'off', 'table', 'ai', 'user'].map((k) => WEIGHT_SOURCE_WORDS[k]), ['USDA', 'Open Food Facts', 'Typical Weight', 'Claude Estimate', 'Your Weight']);
-  assert.ok(/Estimated Weight/.test(ESTIMATE_HELP) && !/—/.test(ESTIMATE_HELP));
+  assert.ok(GUIDE.some((g) => g.bullets.some((b) => /Estimated Weight/.test(b))));
 });

@@ -3,11 +3,12 @@ import { toast, settleToast } from './toast.js';
 import { h, clear, select, field, message, show, cameraIcon, sourceBadge, kcalCue, checkBlock, stickyActions } from './dom.js';
 import {
   MEALS, MEAL_LABELS, parseDecimal, amountText, amountMemo, setAmountFormat, unitLabel, fmtNum, fmtAmount, groupByMeal, checkedItems, canSaveRecipe, applyRowPick, draftFits, localDate, progressText, remainingText,
-  sentence, matchAmount, linePick, newRecipeDraft, recipeAddRow, recipeSetRow, stepsBack, barWidth, barState, debounce, guessMeal, pctTotal, latestGuard, sortByMeal, pageOf, PAGE_SIZE, emptyText,
+  sentence, matchAmount, linePick, newRecipeDraft, recipeAddRow, recipeSetRow, stepsBack, barWidth, barState, debounce, guessMeal, latestGuard, sortByMeal, pageOf, PAGE_SIZE, emptyText,
   entryKey, todayHold, holdFresh, holdTarget, DEFAULT_DISPLAY, searchAction, searchHint, aiFeature, aiFeatureOff, searchSources, LIVE_MS, liveRemote, askClaudeText,
   ownerText, sortRecipes, goalHintText, addListItems, yesterdayMeals, yesterdayTitle, plural, sameMealText, logItemsLabel, MAX_AI_TEXT, CLAUDE_CAP_NOTE, FALLBACK_TEXT, FALLBACK_FAILED,
 } from './util.js';
-import { microSection, displaySection, microTargets } from './micros.js';
+import { microSection } from './micros.js';
+import { renderSettings } from './settings.js';
 import { viewSwitch, dayTable } from './daytable.js';
 import { menuButton } from './menu.js';
 import { todayView } from './tablemodel.js';
@@ -17,7 +18,6 @@ import { renderAi, labelPhotoButton } from './ai.js';
 import { autoClaude } from './notice.js';
 import { renderFoodForm } from './foodform.js';
 import { splitChart, macroBar } from './chart.js';
-import { renderGuide } from './guide-view.js';
 import { renderSetup } from './setup.js';
 import { renderAdmin } from './admin.js';
 import { renderSaved } from './saved.js';
@@ -29,7 +29,6 @@ import { recipeSubText, notCounted, notCountedText, portionUnits, portionFractio
   isRecipeLog, recipeAmountText, saveRecipeRows, tickedIds } from './recipeimport.js';
 import { removedText, backText } from './trash.js';
 import { renderRecipeLog } from './recipelog.js';
-import { renderClaudeSection, renderSignIn, renderFullClaude } from './claudekey.js';
 import { refreshLoggedControl, useSettings } from './refresh.js';
 import { startUpdates } from './update.js';
 import { loadPhotoConfig, photoThumb, recipeThumb } from './photo.js';
@@ -65,6 +64,16 @@ const ctx = {
     try { state.display = await api.saveDisplay(patch); } catch (e) { state.display = before; throw e; }
     return state.display;
   },
+  setDisplay(d) { state.display = d; },
+  // Settings (v101): saves a part of /api/settings and keeps the answer for every screen. The amount format applies at once.
+  async saveSettings(patch) {
+    state.settings = { ...state.settings, ...(await api.saveSettings(patch)) };
+    setAmountFormat(state.settings.amount_format);
+    return state.settings;
+  },
+  // Whether Settings, Advanced is open: kept for the session (no stored setting). advancedOpen(v) sets it.
+  advancedOpen(v) { if (v !== undefined) state.advancedOpen = !!v; return !!state.advancedOpen; },
+  signOut: async () => { try { await api.logout(); } catch (e) { /* ignore */ } showLogin(true); },
   lookup: (code) => go('lookup', { code }),
   // Label photos chosen on Add or Not Found wait here for the Claude screen, which sends them at once (v95). Files never go in history.
   readLabel(files, barcode) { state.labelFiles = files; return go('ai', barcode ? { barcode } : {}); },
@@ -894,73 +903,8 @@ async function autoMatch(root, params) {
 
 // ---------- settings ----------
 
-async function settingsScreen(root) {
-  const [s, g, ai, me, cfg, mg, disp] = await Promise.all([api.settings(), api.goals(), api.aiStatus().catch(() => null), api.me(),
-    api.authConfig().catch(() => null), api.microGoals(), api.display()]);
-  state.display = disp;
-  const micro = microTargets(mg.micros);
-  const starts = [['today', 'Today'], ['scan', 'Scan'], ['search', 'Search'], ['ai', 'Ask Claude']]
-    .filter((x) => x[0] !== 'ai' || s.start_screen === 'ai' || !aiFeatureOff(ai, 'label'));  // label reading turned off by the administrator
-  const startSel = select(starts.map((x) => ({ value: x[0], label: x[1] })), s.start_screen, { 'aria-label': 'Start screen' });
-  const mealSel = select([{ value: 'none', label: 'Guess from the time' }, ...MEALS.map((m) => ({ value: m, label: MEAL_LABELS[m] }))],
-    s.default_meal || 'none', { 'aria-label': 'Default meal' });
-  const fmtSel = select([{ value: 'fraction', label: 'Fractions (1/2)' }, { value: 'decimal', label: 'Decimals (0.5)' }],
-    s.amount_format === 'decimal' ? 'decimal' : 'fraction', { 'aria-label': 'Show amounts as', 'aria-describedby': 'amount-format-help' });
-  fmtSel.addEventListener('change', () => setAmountFormat(fmtSel.value));  // applies at once; Save keeps it
-  const kcal = field('Calories per day', { inputmode: 'decimal', value: fmtAmount(g.kcal) });
-  const pcts = [['carb_pct', 'Carbs %'], ['protein_pct', 'Protein %'], ['fat_pct', 'Fat %']].map(([k, label]) => [k, field(label, { inputmode: 'decimal', value: fmtAmount(g[k]) })]);
-  const total = h('p', { class: 'sub' });
-  const status = h('div', { 'aria-live': 'polite' });
-  const dispStatus = h('div', { 'aria-live': 'polite' });
-  const dispSec = displaySection(disp, searchSources(ai), async (patch) => {
-    try { const d = await ctx.saveDisplay(patch); clear(dispStatus); return d; } catch (err) { show(dispStatus, message(err.message, 'error')); throw err; }
-  }, { full: () => state.settings.full_claude === true, status: ai });
-  const vals = () => pcts.map((p) => parseDecimal(p[1].input.value) || 0);
-  const paintTotal = () => { total.textContent = 'Split totals ' + fmtNum(pctTotal(...vals()), 2) + '%. It must be 100.'; };
-  pcts.forEach((p) => p[1].input.addEventListener('input', paintTotal));
-  paintTotal();
-
-  async function save(e) {
-    e.preventDefault();
-    const k = parseDecimal(kcal.input.value);
-    const v = vals();
-    if (!k || k <= 0) { show(status, message('Enter calories above zero.', 'error')); return; }
-    if (Math.abs(pctTotal(...v) - 100) > 0.01) { show(status, message('Carbs, protein and fat must total 100%.', 'error')); return; }
-    const mt = micro.read();
-    if (mt.error) { show(status, message(mt.error, 'error')); return; }
-    try {
-      state.settings = await api.saveSettings({ start_screen: startSel.value, default_meal: mealSel.value === 'none' ? null : mealSel.value, amount_format: fmtSel.value });
-      setAmountFormat(state.settings.amount_format);
-      await api.saveGoals({ kcal: k, carb_pct: v[0], protein_pct: v[1], fat_pct: v[2] });
-      await api.saveMicroGoals(mt.targets);
-      show(status, null);
-      toast('Saved.');
-    } catch (err) { show(status, message(err.message, 'error')); }
-  }
-  root.appendChild(h('section', { class: 'screen wide' }, h('h1', null, 'Settings'), h('div', { class: 'two-col' },
-    h('form', { class: 'col-a', onsubmit: save },
-      h('label', { class: 'field' }, h('span', null, 'Start screen'), startSel),
-      h('label', { class: 'field' }, h('span', null, 'Default meal'), mealSel),
-      h('label', { class: 'field' }, h('span', null, 'Show amounts as'), fmtSel),
-      h('p', { class: 'sub', id: 'amount-format-help' }, 'Fractions apply to servings, cups, spoons and counts. Grams, millilitres, ounces and pounds always show decimals.'),
-      h('h2', null, 'Daily Goals'), kcal, h('div', { class: 'grid3' }, pcts.map((p) => p[1])), total, micro.node, status,
-      h('button', { class: 'btn primary', type: 'submit' }, 'Save')),
-    h('div', { class: 'col-b' },
-    dispSec, dispStatus,
-    h('h2', null, 'Claude'),
-    renderFullClaude(s, ai, async (on) => { state.settings = { ...state.settings, ...(await api.saveSettings({ full_claude: on })) }; dispSec.repaintRefresh(); }),
-    ai ? renderClaudeSection(ai, me.use_global_ai) : h('p', { class: 'sub' }, 'Claude status is not available.'),
-    h('p', { class: 'sub' }, 'Fill blank nutrients of every food you have logged from where it came from. It never changes values that are already there.'),
-    refreshLoggedControl({ scope: 'all', label: 'Refresh All Logged Foods', load: (claude) => api.missingNutrients(null, claude) }).el,
-    renderSignIn(cfg, me),
-    me.is_admin ? h('div', null, h('h2', null, 'Admin'), h('p', { class: 'sub' }, 'Users, sign-in, Claude and server settings.'),
-      h('button', { class: 'btn', type: 'button', onclick: () => go('admin') }, 'Open Admin')) : null,
-    renderGuide(),
-    h('button', { class: 'btn', type: 'button', onclick: async () => { try { await api.logout(); } catch (e) { /* ignore */ } showLogin(true); } }, 'Sign Out')))));
-}
-
 const SCREENS = {
-  login: loginScreen, admin: (root) => renderAdmin(root, ctx), today: todayScreen, add: addScreen, lookup: lookupScreen, meal: mealScreen, settings: settingsScreen,
+  login: loginScreen, admin: (root) => renderAdmin(root, ctx), today: todayScreen, add: addScreen, lookup: lookupScreen, meal: mealScreen, settings: (root) => renderSettings(root, ctx),
   saved: (root) => renderSaved(root, ctx),
   recipes: (root) => renderRecipes(root, ctx),
   recipeview: (root, p) => { if (state.recipe && state.recipe.match) state.recipe = null; return renderRecipeView(root, p, ctx); },

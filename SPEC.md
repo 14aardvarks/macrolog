@@ -445,7 +445,7 @@ Screens: Login, Today, Add, Recipes, Picker, Claude fallback, Settings. Bottom n
   A List and Table toggle (since v94 one Show as Table or Show as List link under the entries, daytable.js `viewSwitch`) sits above the entries (js/daytable.js, model in js/tablemodel.js, the view is the per-user Display setting `today_view`, default List; tapping the toggle changes the view and also saves it to that setting, so the toggle and the setting are one choice and localStorage is no longer used). Table shows the same
   /api/day entries (they already carry every micronutrient) with columns Food, Amount, Calories, Carbs, Protein, Fat and the micronutrients chosen in Display (null is "-"), a subtotal row per meal, a Total row and a remove button per row.
   The Food column is pinned (position: sticky) while the table scrolls sideways on phones; on desktop the table takes the full width under the bars.
-- Settings has a Display section (switches saved at once, a Today View List or Table choice, chips for which micronutrients show) and micronutrient targets under Daily Goals.
+- Settings (since v102 see Settings Trim and Autosave): Calories, Carbs %, Protein %, Full Claude Use, one Advanced fold (Logging, Nutrients, Today, Claude Key, sign-on and guide), Open Admin and Sign Out. Every control saves by itself.
 - The food form has a collapsed "More Nutrients" section (details element, open when a draft already has values) for the optional micronutrients.
 - The picker shows the shown micronutrients (fiber stays with the macros) under the macros in the same collapsible section; unknown is "-".
 - Add (see One List on Add v91, Search as You Type v93 and Label Reading v95 for today's layout): search box, a Scan button (camera starts ONLY after tapping it; uses BarcodeDetector when available, otherwise show a typed barcode
@@ -533,7 +533,7 @@ Screens: Login, Today, Add, Recipes, Picker, Claude fallback, Settings. Bottom n
   A search box filters all three sections by name (every word must match, case ignored). The Meal filter (All, Breakfast, Lunch, Dinner, Snack, Dessert, Untagged) uses the tags and applies to Favorites and Recipes only, strictly (an untagged item is not shown under a meal here). Each section shows 20 items with a Show More button. Remove and delete reload in place, so the search and filter stay.
 - Source labels (util.js `sourceLabel`, dom.js `sourceBadge` and `sourceLine`): foods carry `source` (off, fdc, custom, ai), shown as a tiny text badge (Open Food Facts, USDA, Custom, Claude) in the sub line of Add lists and search results, on the Saved rows, under the name in the picker and on the food edit form. Claude foods get a filled badge plus an Estimate word in rows and the note "Values are estimates from Claude." in the picker, the draft form and the Ask Claude screen, which also says it is not a database search. Regular sources get no note. Today shows it too: `/api/day` entries carry `source` (a LEFT JOIN on foods, null when the food row is missing), as a badge in the list row's sub line and under the food name in the pinned Food column of the table.
 - New Recipe (Recipes tab button, js/recipe.js, the Create Recipe flow): name, ingredients, meal tags, Save (POST /api/meals). Add Ingredient opens the Add screen in ingredient mode (search, Scan Barcode, Enter Manually, Favorites and Past Foods tabs, no meal choice); a food opens the picker with a Done button, which returns the amount and unit to the draft (the picker's Serving unit works as usual). Tapping a draft ingredient adjusts it the same way, and the x removes it. The draft lives in app state until Save, and Save returns to the Recipes tab. Add has no recipe buttons; its Recipes sub-tab logs recipes.
-- Settings: start screen, goals (kcal and split), sign out, Claude status (used/cap), personal Claude key, cap, model and
+- Settings (before v102; see Settings Trim and Autosave for today's layout): start screen, goals (kcal and split), sign out, Claude status (used/cap), personal Claude key, cap, model and
   input and output prices (Input Price and Output Price, USD per Million Tokens; each hint gives the unit, a sample for the default model
   claude-haiku-5-5 of 0.10 and 0.50 also shown as the placeholder, that cost is not shown unless both prices are set, and a new-tab link
   "Anthropic Pricing Page" to https://platform.claude.com/docs/en/about-claude/pricing; the admin price fields match),
@@ -1543,3 +1543,26 @@ GET    /api/photos/{name}  -> image/jpeg, Cache-Control "private, max-age=315360
   calories, typing an edit and 2x, a short unit wheel, and no Start From My Last Entry switch. No new settings. The recipe screens,
   the calendar and the Settings trim are later phases.
 - Tests: tests/ui/day.test.mjs. Shell cache macrolog-shell-v100.
+
+## Settings Trim and Autosave (v102, simplification phase 3, shell audit P5 and P6)
+- js/settings.js `renderSettings(root, ctx)` replaces app.js `settingsScreen`. In view: Calories per Day, Carbs %, Protein %, a read only
+  Fat % (an output, util.js `fatPct`: 100 minus carbs minus protein, with a one line hint), Full Claude Use (its hint shortened to three
+  sentences), then one closed Advanced fold (details.advanced, open state kept for the session in state.advancedOpen, no stored
+  setting), then Open Admin (admins) and Sign Out in one row. At 390 px the screen is 519 px tall closed (was 3972).
+- Advanced groups: Logging (Start Screen, Default Meal, Show Amounts As with its hint, Default Search Source with its hint),
+  Nutrients (the micronutrient targets, the show chips, Refresh All Logged Foods), Today (the Display switches), Claude Key (status
+  lines, personal key, limit, model, prices, Remove Key, the Refresh Nutrients choice), then Single Sign-On (when offered) and the
+  guide. The Display heading and its intro line, the Daily Goals heading, the split total line and the Estimated Weights paragraph are
+  gone (the estimate text is three guide bullets under Recipes; util.js ESTIMATE_HELP removed).
+- No Save buttons. Selects and switches save on change; typed boxes save AUTOSAVE_MS (1200 ms, util.js) after the last key and at once
+  on change or blur (dom.js `autoSave(input, run)`: a text already saved is not sent again, run returning false leaves it unsaved so
+  the same text retries). Goals save PUT /api/goals with fat computed once util.js `goalsBody` finds calories above zero, carbs and
+  protein from 0 to 100 and together at most 100; otherwise the error shows inline and the field is aria-invalid. Each micronutrient
+  box saves only its own target. The personal Claude key saves on change only (never half typed); limit, model and prices autosave
+  (adminutil.js `personalBody` sends only what changed). Every save shows the shared toast Saved. (the key says it is stored and never
+  shown again); errors stay inline under their group. Saving Default Meal, Start Screen and Show Amounts As goes through
+  ctx.saveSettings (PUT /api/settings with only that field), which keeps state.settings and applies the amount format at once.
+- util.js `pctTotal` is gone (Fat % cannot be typed, so "must total 100" cannot happen; the server still checks it). dom.js gains
+  `switchRow`; micros.js `displaySection` is split into `displaySwitches`, `microChips`, `searchSourceField`, `refreshModeField` and
+  `microTargets(list, save, status)`. Server unchanged.
+- Tests: tests/ui/format.test.mjs, estimatedweight.test.mjs, settings.test.mjs. Shell cache macrolog-shell-v102 (js/settings.js added).

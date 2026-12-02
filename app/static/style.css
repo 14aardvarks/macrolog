@@ -839,3 +839,14 @@ body.has-undo main { padding-bottom: 96px; }  /* room to scroll the last rows ab
 label.btn.busy { opacity: .5; pointer-events: none; }
 .label-note { margin: 8px 0; }
 .btn.save-pick { width: 100%; margin-top: 4px; }
+
+/* Settings (v101): four controls in view, one Advanced fold, then Open Admin and Sign Out */
+.settings .goals { margin-bottom: 8px; }
+.calc-box { min-height: 44px; display: flex; align-items: center; padding: 0 12px; border: 1px dashed var(--line); border-radius: 10px; color: var(--muted); }
+.advanced { margin: 16px 0 12px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; }
+.advanced > summary { min-height: 44px; display: flex; align-items: center; padding: 8px 14px; font-size: 1.05rem; font-weight: 600; cursor: pointer; }
+.advanced[open] > summary { border-bottom: 1px solid var(--line); }
+.adv-body { padding: 0 14px 8px; }
+.adv-group > h2 { font-size: .8125rem; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 18px 0 8px; }
+.adv-group h3 { font-size: .95rem; margin: 16px 0 4px; }
+.settings-end { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0; }

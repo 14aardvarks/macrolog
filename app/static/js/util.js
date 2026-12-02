@@ -598,7 +598,25 @@ export function barState(total, target) {
   return { level, cue: level === 'over' ? 'Over' : level === 'near' ? 'Near Limit' : '' };
 }
 
-export function pctTotal(a, b, c) { return roundTo((a || 0) + (b || 0) + (c || 0), 2); }
+// ---------- Settings autosave (v101) ----------
+
+// How long a typed box in Settings waits after the last key before it saves. Leaving the box (change or blur) saves at once.
+export const AUTOSAVE_MS = 1200;
+
+// Fat % is what carbs and protein leave of 100 (never typed since v101), so the split always totals 100.
+export function fatPct(carb, protein) { return roundTo(100 - (Number(carb) || 0) - (Number(protein) || 0), 2); }
+
+// Body for PUT /api/goals from the three typed boxes, or { error } (nothing is saved then). Fat is computed.
+export function goalsBody(kcalText, carbText, proteinText) {
+  const kcal = parseDecimal(String(kcalText == null ? '' : kcalText));
+  const carb = parseDecimal(String(carbText == null ? '' : carbText));
+  const protein = parseDecimal(String(proteinText == null ? '' : proteinText));
+  if (!(kcal > 0) || kcal > 100000) return { error: 'Enter calories above zero.', field: 'kcal' };
+  if (carb == null || carb < 0 || carb > 100) return { error: 'Enter a carbs percent from 0 to 100.', field: 'carb' };
+  if (protein == null || protein < 0 || protein > 100) return { error: 'Enter a protein percent from 0 to 100.', field: 'protein' };
+  if (carb + protein > 100) return { error: 'Carbs and protein can total at most 100%.', field: 'protein' };
+  return { body: { kcal, carb_pct: carb, protein_pct: protein, fat_pct: fatPct(carb, protein) } };
+}
 
 // ---------- misc ----------
 
@@ -892,10 +910,6 @@ export function tagGrams(text) {
   const v = parseAmount(String(text == null ? '' : text).trim());
   return v != null && v > 0 && v <= 100000 ? v : null;
 }
-export const ESTIMATE_HELP = 'Some recipe amounts have no printed weight, such as 2 cloves garlic or 1 can of beans. The app then uses the best weight it knows: '
-  + 'your own weight first, then USDA and Open Food Facts, then a typical weight table, then a Claude estimate when Claude matched the recipe. '
-  + 'Each one is tagged Estimated Weight with its source. Tap the grams to type your own; it is remembered for that food.';
-
 // "1 cup, 125 g": the matched amount, plus grams when the server knows them and the unit is not grams already.
 export function matchedAmountText(amount, unit, grams) {
   const g = Number(grams);

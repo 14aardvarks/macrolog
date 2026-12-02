@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  parseDecimal, fmtNum, fmtAmount, roundTo, progressText, remainingText, barWidth, pctTotal, digitsOnly, fitSize, debounce,
+  parseDecimal, fmtNum, fmtAmount, roundTo, progressText, remainingText, barWidth, fatPct, goalsBody, digitsOnly, fitSize, debounce,
 } from '../../app/static/js/util.js';
 
 test('parseDecimal accepts comma and dot', () => {
@@ -58,9 +58,20 @@ test('barWidth is clamped', () => {
   assert.equal(barWidth(undefined), 0);
 });
 
-test('pctTotal avoids float noise', () => {
-  assert.equal(pctTotal(33.3, 33.3, 33.4), 100);
-  assert.equal(pctTotal(50, 30, 20), 100);
+test('fatPct is what carbs and protein leave, without float noise (v101)', () => {
+  assert.equal(fatPct(33.3, 33.3), 33.4);
+  assert.equal(fatPct(50, 30), 20);
+  assert.equal(fatPct(100, 0), 0);
+});
+
+test('goalsBody saves only a valid split and computes fat (v101)', () => {
+  assert.deepEqual(goalsBody('2000', '50', '30'), { body: { kcal: 2000, carb_pct: 50, protein_pct: 30, fat_pct: 20 } });
+  assert.deepEqual(goalsBody('1800', '33,3', '33.3').body.fat_pct, 33.4);
+  assert.equal(goalsBody('', '50', '30').field, 'kcal');
+  assert.equal(goalsBody('0', '50', '30').field, 'kcal');
+  assert.equal(goalsBody('2000', '', '30').field, 'carb');
+  assert.equal(goalsBody('2000', '50', 'x').field, 'protein');
+  assert.match(goalsBody('2000', '70', '40').error, /at most 100%/);
 });
 
 test('digitsOnly and fitSize', () => {
