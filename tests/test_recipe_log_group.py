@@ -102,7 +102,7 @@ def test_delete_removes_the_whole_group_and_only_mine(a, b):
         assert call(f"/api/entry-groups/{gid}").status_code == 404
     assert b.patch(f"/api/entry-groups/{gid}", json={"meal": "lunch"}).status_code == 404
     assert a.get(f"/api/entry-groups/{gid}").json()["group_id"] == gid
-    assert a.delete(f"/api/entry-groups/{gid}").json() == {"deleted": gid}
+    assert a.delete(f"/api/entry-groups/{gid}").json()["deleted"] == gid
     d = day(a)
     assert [x["id"] for x in d["entries"]] == [e["id"]] and d["totals"]["kcal"] == e["kcal"]
     assert a.get(f"/api/entry-groups/{gid}").status_code == 404

@@ -2,7 +2,9 @@ import { api } from './api.js';
 import { h, field, message, show, select, sourceLine, kcalCue } from './dom.js';
 import { refreshControl } from './refresh.js';
 import { photoSection } from './photo.js';
-import { DELETE_FOOD_CONFIRM, sentence, canLookUp, aiMicrosText, parseDecimal, fmtAmount, MEALS, MEAL_LABELS, guessMeal, MICROS } from './util.js';
+import { foodUndo } from './saved.js';
+import { deletedFoodText } from './trash.js';
+import { sentence, canLookUp, aiMicrosText, parseDecimal, fmtAmount, MEALS, MEAL_LABELS, guessMeal, MICROS } from './util.js';
 
 const NUM = [
   ['serving_amount', 'Serving amount', true, 'e.g. 2'],
@@ -88,9 +90,12 @@ export function renderFoodForm(root, opts, ctx) {
     }
     if (MORE.some((k) => edit[k] != null)) form.querySelector('details.more').open = true;
   }
-  async function remove() {
-    if (!window.confirm(DELETE_FOOD_CONFIRM)) return;
-    try { await api.deleteFood(edit.id); ctx.back(); } catch (err) { show(status, message(err.message, 'error')); }
+  async function remove() {  // at once, with Undo on the shared toast (v86)
+    try {
+      const r = await api.deleteFood(edit.id);
+      await ctx.back();
+      foodUndo(deletedFoodText(edit.name), edit.name, r, () => ctx.repaint());
+    } catch (err) { show(status, message(err.message, 'error')); }
   }
   function num(k) { const t = f[k].input.value.trim(); return t === '' ? null : parseDecimal(t); }
 

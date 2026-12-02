@@ -10,6 +10,7 @@ import asyncio
 import json
 import math
 import re
+import secrets
 import sqlite3
 from datetime import date, datetime, timedelta, timezone
 from urllib.parse import urlsplit
@@ -112,6 +113,8 @@ CREATE TABLE IF NOT EXISTS food_units(
   source TEXT NOT NULL, estimated INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL);
 CREATE UNIQUE INDEX IF NOT EXISTS food_units_key ON food_units(food_id, IFNULL(user_id, 0), unit, source);
 -- food_units.source is user, fdc, off, table or ai (units.WEIGHT_SOURCES), checked in save_unit_weight, never by a CHECK.
+CREATE TABLE IF NOT EXISTS undo_stash(
+  token TEXT PRIMARY KEY, user_id INTEGER NOT NULL, kind TEXT NOT NULL, payload TEXT NOT NULL, created_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS micro_targets(
   user_id INTEGER NOT NULL REFERENCES users(id), nutrient TEXT NOT NULL, target REAL NOT NULL, PRIMARY KEY(user_id, nutrient));
 """
@@ -779,11 +782,106 @@ def patch_entry(entry_id: int, user: CurrentUser, body: dict = Body(...)):
 
 @router.delete("/entries/{entry_id}")
 def delete_entry(entry_id: int, user: CurrentUser):
+    """Remove one entry. The answer's undo token puts it back (POST /api/undo), with its recipe log when it was the last row of one."""
+    uid = user["id"]
     with db.conn() as c:
-        row = own_entry(c, user["id"], entry_id)
-        c.execute("DELETE FROM entries WHERE id=? AND user_id=?", (entry_id, user["id"]))
-        drop_empty_group(c, row["group_id"])
-    return {"deleted": entry_id}
+        own_entry(c, uid, entry_id)
+        row = c.execute("SELECT * FROM entries WHERE id=? AND user_id=?", (entry_id, uid)).fetchone()
+        gid = row["group_id"]
+        group = c.execute("SELECT * FROM entry_groups WHERE id=? AND user_id=?", (gid, uid)).fetchone() if gid is not None else None
+        c.execute("DELETE FROM entries WHERE id=? AND user_id=?", (entry_id, uid))
+        drop_empty_group(c, gid)
+        gone = group is not None and not c.execute("SELECT 1 FROM entry_groups WHERE id=?", (gid,)).fetchone()
+        token = stash(c, uid, "entries", {"entries": [dict(row)], "groups": [dict(group)] if gone else []})
+    return {"deleted": entry_id, "undo": token}
+
+
+# ---------- Undo (v86) ----------
+# A delete that can be undone keeps what it removed in undo_stash under a random token, per user, for UNDO_KEEP_HOURS. POST
+# /api/undo {"token"} puts it back once: entries and recipe logs with their own ids (a new id only when another row took the
+# old one), or a food's lists (favorite, meal tags, hidden, deleted). Old tokens are dropped whenever a new one is made.
+
+UNDO_KEEP_HOURS = 24
+UNDO_KINDS = ("entries", "food")
+
+
+def stash(c, uid: int, kind: str, payload: dict) -> str:
+    cutoff = (datetime.now(timezone.utc) - timedelta(hours=UNDO_KEEP_HOURS)).isoformat(timespec="microseconds")
+    c.execute("DELETE FROM undo_stash WHERE created_at < ?", (cutoff,))
+    token = secrets.token_urlsafe(18)
+    c.execute("INSERT INTO undo_stash(token, user_id, kind, payload, created_at) VALUES(?,?,?,?,?)",
+              (token, uid, kind, json.dumps(payload), now()))
+    return token
+
+
+def put_row(c, table: str, row: dict) -> int:
+    """Insert a stashed row as it was, keeping its id when that id is still free. Only the table's own columns are written."""
+    cols = [r[1] for r in c.execute(f"PRAGMA table_info({table})")]
+    data = {k: row[k] for k in cols if k in row}
+    if "id" in data and c.execute(f"SELECT 1 FROM {table} WHERE id=?", (data["id"],)).fetchone():
+        data.pop("id")
+    keys = list(data)
+    cur = c.execute(f"INSERT INTO {table}({','.join(keys)}) VALUES({','.join('?' * len(keys))})", [data[k] for k in keys])
+    return cur.lastrowid
+
+
+def put_entries(c, uid: int, p: dict) -> int:
+    gmap = {}
+    for g in p.get("groups") or []:
+        gmap[g["id"]] = put_row(c, "entry_groups", {**g, "user_id": uid})
+    n = 0
+    for e in p.get("entries") or []:
+        gid = e.get("group_id")
+        if gid in gmap:
+            gid = gmap[gid]
+        elif gid is not None and not c.execute("SELECT 1 FROM entry_groups WHERE id=? AND user_id=?", (gid, uid)).fetchone():
+            gid = None  # its recipe log is gone, so the row comes back as a plain entry
+        put_row(c, "entries", {**e, "user_id": uid, "group_id": gid})
+        n += 1
+    return n
+
+
+def food_lists(c, uid: int, food_id: int) -> dict:
+    """Where a food stands in my lists, so a delete or Remove From My Lists can be undone exactly."""
+    one = lambda sql: bool(c.execute(sql, (uid, food_id)).fetchone())  # noqa: E731
+    row = c.execute("SELECT deleted FROM foods WHERE id=?", (food_id,)).fetchone()
+    return {"food_id": food_id, "favorite": one("SELECT 1 FROM favorites WHERE user_id=? AND food_id=?"),
+            "tags": [r["meal"] for r in c.execute("SELECT meal FROM favorite_tags WHERE user_id=? AND food_id=?", (uid, food_id))],
+            "hidden": one("SELECT 1 FROM hidden_foods WHERE user_id=? AND food_id=?"),
+            "deleted_for_me": one("SELECT 1 FROM deleted_foods WHERE user_id=? AND food_id=?"),
+            "deleted": bool(row and row["deleted"])}
+
+
+def put_food_lists(c, uid: int, p: dict) -> None:
+    fid = p["food_id"]
+    for table, on in (("favorites", p.get("favorite")), ("hidden_foods", p.get("hidden")), ("deleted_foods", p.get("deleted_for_me"))):
+        c.execute(f"DELETE FROM {table} WHERE user_id=? AND food_id=?", (uid, fid))
+        if on:
+            c.execute(f"INSERT INTO {table}(user_id, food_id) VALUES(?,?)", (uid, fid))
+    c.execute("DELETE FROM favorite_tags WHERE user_id=? AND food_id=?", (uid, fid))
+    c.executemany("INSERT INTO favorite_tags(user_id, food_id, meal) VALUES(?,?,?)", [(uid, fid, m) for m in p.get("tags") or [] if m in MEALS])
+    if not p.get("deleted"):
+        c.execute("UPDATE foods SET deleted=0 WHERE id=?", (fid,))
+
+
+@router.post("/undo")
+def undo(user: CurrentUser, body: dict = Body(...)):
+    """Undo one delete by its token (from DELETE /api/entries/{id}, /api/entry-groups/{id}, /api/foods/{id} or POST
+    /api/saved/favorites/{id}/remove). A token works once, for its own user, within UNDO_KEEP_HOURS."""
+    token = body.get("token")
+    if not isinstance(token, str) or not token:
+        raise bad("token is required")
+    uid = user["id"]
+    with db.conn() as c:
+        row = c.execute("SELECT * FROM undo_stash WHERE token=? AND user_id=?", (token, uid)).fetchone()
+        if not row or row["kind"] not in UNDO_KINDS:
+            raise HTTPException(404, "This can no longer be undone.")
+        c.execute("DELETE FROM undo_stash WHERE token=?", (token,))
+        p = json.loads(row["payload"])
+        if row["kind"] == "entries":
+            return {"undone": "entries", "restored": put_entries(c, uid, p)}
+        put_food_lists(c, uid, p)
+        return {"undone": "food", "food_id": p["food_id"]}
 
 
 # ---------- recipe logs on Today ----------
@@ -940,12 +1038,15 @@ def patch_group(group_id: int, user: CurrentUser, body: dict = Body(...)):
 
 @router.delete("/entry-groups/{group_id}")
 def delete_group(group_id: int, user: CurrentUser):
-    """Remove a recipe log: every ingredient row of it."""
+    """Remove a recipe log: every ingredient row of it. The answer's undo token puts it all back (POST /api/undo)."""
+    uid = user["id"]
     with db.conn() as c:
-        own_group(c, user["id"], group_id)
-        c.execute("DELETE FROM entries WHERE user_id=? AND group_id=?", (user["id"], group_id))
+        g = own_group(c, uid, group_id)
+        rows = c.execute("SELECT * FROM entries WHERE user_id=? AND group_id=? ORDER BY id", (uid, group_id)).fetchall()
+        c.execute("DELETE FROM entries WHERE user_id=? AND group_id=?", (uid, group_id))
         c.execute("DELETE FROM entry_groups WHERE id=?", (group_id,))
-    return {"deleted": group_id}
+        token = stash(c, uid, "entries", {"entries": [dict(r) for r in rows], "groups": [dict(g)]})
+    return {"deleted": group_id, "undo": token}
 
 
 @router.post("/entry-groups/{group_id}/copy")
@@ -1343,10 +1444,12 @@ def remove_from_lists(food_id: int, user: CurrentUser):
     """Unfavorite, drop the tags and hide the food from Recent and Yesterday. Past entries are untouched."""
     with db.conn() as c:
         own_favorite(c, user["id"], food_id)
+        before = food_lists(c, user["id"], food_id)
         for table in ("favorites", "favorite_tags"):
             c.execute(f"DELETE FROM {table} WHERE user_id=? AND food_id=?", (user["id"], food_id))
         c.execute("INSERT OR IGNORE INTO hidden_foods(user_id, food_id) VALUES(?,?)", (user["id"], food_id))
-    return {"food_id": food_id, "removed": True}
+        token = stash(c, user["id"], "food", before)
+    return {"food_id": food_id, "removed": True, "undo": token}
 
 
 @router.post("/favorites/{food_id}")
@@ -2497,12 +2600,14 @@ def delete_food(food_id: int, user: CurrentUser):
     """Soft delete. The food leaves my lists, search, favorites, picker and Saved, but nothing is removed: log entries and recipe
     rows keep it, so history and totals never change. A shared Open Food Facts or USDA food, or anyone else's food, is only hidden
     for me. A custom or Claude food I created is hidden for everyone, but only when no other user has it in favorites, entries or
-    recipes; otherwise it is hidden for me alone. Logging, favoriting or scanning it again brings it back."""
+    recipes; otherwise it is hidden for me alone. Logging, favoriting or scanning it again brings it back, and so does the answer's undo
+    token (POST /api/undo), which also puts back its favorite, meal tags and hidden state."""
     uid = user["id"]
     with db.conn() as c:
         row = c.execute("SELECT id, source, created_by FROM foods WHERE id=?", (food_id,)).fetchone()
         if not row:
             raise HTTPException(404, "Food not found")
+        before = food_lists(c, uid, food_id)
         for table in ("favorites", "favorite_tags", "hidden_foods"):
             c.execute(f"DELETE FROM {table} WHERE user_id=? AND food_id=?", (uid, food_id))
         c.execute("INSERT OR IGNORE INTO deleted_foods(user_id, food_id) VALUES(?,?)", (uid, food_id))
@@ -2515,4 +2620,5 @@ def delete_food(food_id: int, user: CurrentUser):
             if not others:
                 c.execute("UPDATE foods SET deleted=1 WHERE id=?", (food_id,))
                 everyone = True
-    return {"deleted": food_id, "everyone": everyone}
+        token = stash(c, uid, "food", before)
+    return {"deleted": food_id, "everyone": everyone, "undo": token}

@@ -280,8 +280,8 @@ export async function renderPicker(root, params, ctx) {
       show(status, message(e.message, 'error'));
     }
   }
-  async function remove() {
-    try { await api.deleteEntry(params.entryId); ctx.go('today', {}, true); } catch (e) {
+  async function remove() {  // at once, with Undo on the shared toast (v86)
+    try { const r = await api.deleteEntry(params.entryId); await ctx.go('today', {}, true); if (ctx.removed) ctx.removed(food.name, r); } catch (e) {
       show(status, message(e.message, 'error'));
     }
   }

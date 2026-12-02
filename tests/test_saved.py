@@ -167,7 +167,7 @@ def test_my_foods_edit_rules(a, b):
 
 def test_my_foods_delete_is_soft_and_never_blocked(a, b):
     f, used, shared = food(a, SALT), food(a), food(a, PB)
-    assert a.delete(f"/api/foods/{f['id']}").json() == {"deleted": f["id"], "everyone": True}
+    assert a.delete(f"/api/foods/{f['id']}").json()["everyone"] is True
     assert f["id"] not in [x["id"] for x in a.get("/api/saved").json()["foods"]]
     log(a, used)
     assert a.delete(f"/api/foods/{used['id']}").status_code == 200  # no 409 for a food in a log

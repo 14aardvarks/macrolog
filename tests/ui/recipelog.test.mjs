@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { isRecipeLog, recipeAmountText, entryAmountText, saveRecipeRows, tickedIds, scaledLog, partsText, REMOVE_RECIPE_CONFIRM,
+import { isRecipeLog, recipeAmountText, entryAmountText, saveRecipeRows, tickedIds, scaledLog, partsText,
   portionFraction, portionAmount } from '../../app/static/js/recipeimport.js';
 import { buildTable } from '../../app/static/js/tablemodel.js';
 import { groupByMeal, setAmountFormat } from '../../app/static/js/util.js';
@@ -75,6 +75,4 @@ test('a recipe log counts once in the meal groups and the table', () => {
 test('copy for a recipe log', () => {
   assert.equal(partsText(1), '1 ingredient');
   assert.equal(partsText(3), '3 ingredients');
-  assert.ok(REMOVE_RECIPE_CONFIRM.startsWith('Remove This Recipe From Today? '));
-  assert.ok(REMOVE_RECIPE_CONFIRM.endsWith('.') && !REMOVE_RECIPE_CONFIRM.includes('—'));
 });

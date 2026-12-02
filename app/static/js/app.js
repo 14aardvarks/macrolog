@@ -25,7 +25,8 @@ import { renderRecipes, renderRecipeView } from './recipes.js';
 import { renderCooking } from './cooking.js';
 import { renderImport, renderReview } from './recipeflow.js';
 import { recipeSubText, notCounted, notCountedText, portionUnits, portionFraction, portionItems, portionNote, portionAmount,
-  isRecipeLog, recipeAmountText, saveRecipeRows, tickedIds, REMOVE_RECIPE_CONFIRM } from './recipeimport.js';
+  isRecipeLog, recipeAmountText, saveRecipeRows, tickedIds } from './recipeimport.js';
+import { removedText, backText } from './trash.js';
 import { renderRecipeLog } from './recipelog.js';
 import { renderClaudeSection, renderSignIn, renderFullClaude } from './claudekey.js';
 import { refreshLoggedControl, useSettings } from './refresh.js';
@@ -68,8 +69,14 @@ const ctx = {
   newRecipe: () => { state.recipe = newRecipeDraft(); return go('recipe', {}); },
   importRecipe: () => { state.importBase = state.depth; return go('import', {}); },
   defaultMeal: () => defaultMeal(),
-  // Draws the screen that is showing again from fresh data (after Undo restores a deleted recipe).
-  repaint: () => (history.state && history.state.name ? render(history.state) : go('today', {}, true)),
+  // Draws the screen that is showing again from fresh data (after Undo restores a deleted recipe). Today keeps its place.
+  repaint: () => {
+    if (!history.state || !history.state.name) return go('today', {}, true);
+    if (history.state.name === 'today') holdToday(null);
+    return render(history.state);
+  },
+  // The Undo notice after an entry or a recipe log left Today (r: the DELETE answer with its undo token).
+  removed: (name, r) => toast(removedText(name), { undo: async () => { await api.undo(r.undo); await ctx.repaint(); return backText(name); } }),
   // Create Recipe screen hooks. The draft is state.recipe.
   get recipe() { return state.recipe; },
   refresh: () => go('recipe', {}, true),
@@ -424,11 +431,10 @@ async function todayScreen(root) {
 const openRow = (e) => { holdToday(e); return openRowScreen(e); };
 const openRowScreen = (e) => (isRecipeLog(e) ? go('recipelog', { groupId: e.group_id })
   : go('picker', { foodId: e.food_id, entryId: e.id, amount: e.amount, unit: e.unit, meal: e.meal }));
-// Removes a food entry at once, or a whole recipe log after a confirm. Resolves false when the confirm was declined.
+// Removes a food entry or a whole recipe log at once, then offers Undo on the shared toast (no confirm, v86).
 async function removeRow(e) {
-  if (!isRecipeLog(e)) { await api.deleteEntry(e.id); return true; }
-  if (!window.confirm(REMOVE_RECIPE_CONFIRM)) return false;
-  await api.deleteGroup(e.group_id);
+  const r = isRecipeLog(e) ? await api.deleteGroup(e.group_id) : await api.deleteEntry(e.id);
+  ctx.removed(e.name, r);
   return true;
 }
 

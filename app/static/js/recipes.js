@@ -12,7 +12,7 @@ import { ingredientSection } from './ingrows.js';
 import { sourceNode } from './recipeflow.js';
 import { chips, renameRecipe, deleteRecipe } from './saved.js';
 import { stepsList, stepsEditor } from './steps.js';
-import { deletedHint, deletedTitle, daysLeftText, deleteForeverConfirm, restoredText, purgedText, sortDeleted, withoutDeleted } from './trash.js';
+import { deletedHint, deletedTitle, daysLeftText, restoredText, purgedText, sortDeleted, withoutDeleted, PHOTO_REMOVED, FOREVER_LABEL, FOREVER_AGAIN, FOREVER_ARM_MS, foreverAria } from './trash.js';
 import { loadPhotoConfig, photosOn, recipeImage, photoHero, recipePhotoAction } from './photo.js';
 import { showPhotoPrompt } from './photoprompt.js';
 import { summaryParts, cardChips, cardLabel, cardGridClass, cardMenuItems, menuLabel } from './recipecards.js';
@@ -88,8 +88,8 @@ export async function renderRecipes(root, ctx) {
       else if (key === 'duplicate') { const d = await api.duplicateMeal(m.id); await ctx.go('recipeview', { mealId: d.id }); }
       else if (key === 'delete') { if (await deleteRecipe(m, () => ctx.repaint())) await ctx.repaint(); else card.querySelector('.card-menu-btn').focus(); }
       else if (key.indexOf('photo-') === 0) {
-        const text = await recipePhotoAction(key, m, (t) => show(status, message(t)));
-        if (text) { show(status, null); toast(text); paint(); menuBtn(); } else card.querySelector('.card-menu-btn').focus();
+        const text = await recipePhotoAction(key, m, (t) => show(status, message(t)), () => paint());
+        if (text) { show(status, null); if (text !== PHOTO_REMOVED) toast(text); paint(); menuBtn(); } else card.querySelector('.card-menu-btn').focus();
       }
     } catch (e) { show(status, message(e.message, 'error')); }
   }
@@ -172,8 +172,18 @@ function recentlyDeleted(trash, restored) {
         drop(m.id);
       } catch (e) { restore.disabled = false; show(status, message(e.message, 'error')); }
     } }, 'Restore');
-    const forever = h('button', { class: 'btn danger-text', type: 'button', 'aria-label': 'Delete ' + m.name + ' Forever', onclick: async () => {
-      if (!window.confirm(deleteForeverConfirm(m.name))) return;
+    // The one guarded action: a two step inline button (v86). The first tap arms it for FOREVER_ARM_MS, the second deletes.
+    let armed = null;
+    const disarm = () => { if (armed) clearTimeout(armed); armed = null; forever.textContent = FOREVER_LABEL; forever.classList.remove('armed'); forever.setAttribute('aria-label', foreverAria(m.name, false)); };
+    const forever = h('button', { class: 'btn danger-text', type: 'button', 'aria-label': foreverAria(m.name, false), onclick: async () => {
+      if (!armed) {
+        armed = setTimeout(disarm, FOREVER_ARM_MS);
+        forever.textContent = FOREVER_AGAIN;
+        forever.classList.add('armed');
+        forever.setAttribute('aria-label', foreverAria(m.name, true));
+        return;
+      }
+      disarm();
       forever.disabled = true;
       try {
         await api.purgeMeal(m.id);
@@ -181,7 +191,7 @@ function recentlyDeleted(trash, restored) {
         toast(purgedText(m.name));
         drop(m.id);
       } catch (e) { forever.disabled = false; show(status, message(e.message, 'error')); }
-    } }, 'Delete Forever');
+    } }, FOREVER_LABEL);
     return h('li', { class: 'item deleted-item' },
       h('div', { class: 'item-main' }, h('span', { class: 'item-title' }, m.name),
         h('span', { class: 'item-sub' }, daysLeftText(m.days_left) + ' · ' + recipeListSub(m, fmtNum(m.kcal, 0)))),

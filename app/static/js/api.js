@@ -93,6 +93,7 @@ export const api = {
   deleteMeal: (id) => request('DELETE', '/api/meals/' + id),
   deletedMeals: () => get('/api/meals/deleted'),
   restoreMeal: (id) => send('POST', '/api/meals/' + id + '/restore', {}),
+  undo: (token) => send('POST', '/api/undo', { token }),  // puts back what a delete removed (its answer's undo token)
   purgeMeal: (id) => request('DELETE', '/api/meals/' + id + '/purge'),
   mealFromMeal: (name, meal, entry_ids, d) => send('POST', '/api/meals/from-meal', { name, meal, entry_ids, day: d || day() }),
   logMeal: (id, body) => send('POST', '/api/meals/' + id + '/log', { day: day(), ...body }),

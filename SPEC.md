@@ -192,7 +192,7 @@ GET  /api/foods/search?q=&remote=&source= -> {"results": [Food...]}   # order: u
 POST /api/foods                -> Food    # create custom or AI-confirmed food (source "custom" or "ai"); validates numbers >= 0
 GET  /api/foods/{id}           -> Food + {"units": units.available_units(food), "last": {"amount","unit"}|null, "favorite": bool}
 POST /api/entries   {food_id, amount, unit, day?, meal?} -> entry     # meal in breakfast|lunch|dinner|snack|dessert|null; updates last_used
-PATCH /api/entries/{id} {amount?, unit?, meal?}   DELETE /api/entries/{id}   # only own entries
+PATCH /api/entries/{id} {amount?, unit?, meal?}   DELETE /api/entries/{id} -> {"deleted": id, "undo": token}   # only own entries; undo puts it back (POST /api/undo, v86)
 GET  /api/preview?food_id=&amount=&unit=  -> units.scale result        # live macros while scrolling the picker
 GET  /api/day?day=YYYY-MM-DD -> {"day","entries":[...],"totals","targets","percent","remaining"}   # day defaults to today (server local date; accept ?tz offset optional)
         # entries: plain entries (kind "food") and one item per recipe log (kind "recipe"), see "Recipe Logs on Today" below
@@ -209,7 +209,7 @@ Logging a favorite (POST /api/entries) or a recipe with a meal adds that tag; ta
 ```
 GET  /api/saved -> {"favorites":[{"food","meals"}], "recipes":[meal + "meals","counts"], "foods":[Food + "in_use"]}   # own items; foods = custom/ai foods I created
 PUT  /api/favorites/{food_id}/tags {"meals":[...]}   # own favorite only, 404 otherwise, 400 on unknown meal names
-POST /api/saved/favorites/{food_id}/remove           # unfavorite + delete tags + hide from Recent/Yesterday; entries unchanged
+POST /api/saved/favorites/{food_id}/remove           # unfavorite + delete tags + hide from Recent/Yesterday; entries unchanged; answers an undo token (v86)
 PATCH /api/meals/{id} {"name"?,"meals"?,"items"?}    # items replaces the list (amounts, units, removals), at least one item
 PATCH /api/foods/{id} {name,brand,barcode,label_text,serving_*,kcal,carbs,protein,fat,fiber}   # creator only (403 otherwise);
                                                      # 409 when the food is in any entry or recipe and nutrition or serving changes (rename still allowed)
@@ -222,7 +222,7 @@ POST /api/foods/{id}/refresh-nutrients -> {"food","filled":[nutrient...],"messag
 GET  /api/foods/missing-nutrients?date=YYYY-MM-DD&claude=1 -> {"ids":[food id...],"total"}   # claude=1: Search Then Claude, see Refresh Nutrients mode
         # my logged foods (that day, or ever without date) with a null micronutrient, a lookup source (lookup.refresh_kind) and that I may refresh
         # (custom or ai foods only when I created them); distinct, oldest food first; 400 on a bad date. The client refreshes them one by one.
-DELETE /api/foods/{id} -> {"deleted": id, "everyone": bool}   # soft delete, never a 409: any food, including one in a log entry or a recipe
+DELETE /api/foods/{id} -> {"deleted": id, "everyone": bool, "undo": token}   # soft delete (undo, v86: POST /api/undo puts back its lists and deleted state), never a 409: any food, including one in a log entry or a recipe
         # The food is hidden, not removed (foods.deleted INTEGER NOT NULL DEFAULT 0 and table deleted_foods(user_id, food_id), added in place by core.init).
         # It disappears from my search, favorites (and their tags), Recent, Yesterday, picker lists and Saved (favorites and My Foods).
         # Existing entries and recipe rows keep pointing at it, so names, nutrition, totals and recipe logging never change; GET /api/foods/{id} still answers.
@@ -428,7 +428,7 @@ Screens: Login, Today, Add, Recipes, Picker, Claude fallback, Settings. Bottom n
   (Meal, Amount and a unit from meal.portions: servings, % of recipe, and the yield units when a yield is set; POST /api/meals/{id}/log
   with amount and unit, so the server scales it), the Ingredients list, matched in place (see Recipe First, v77), Meal Tags, Rename, Steps, Serving Size (js/servingsize.js:
   servings, Total yield amount and unit, Use Total of Ingredients when the yield is blank and ingredient_grams is known, which fills it
-  in grams and saves at once; Save Serving Size), then a Delete Recipe button (btn danger, last; only on this screen, not on Match Ingredients). It asks "Delete This Recipe?" (saved.js `deleteRecipe`, the same confirm and DELETE /api/meals/{id} as Saved's Delete and Add's x), shows the Undo notice and then goes back to the Recipes tab list (see Recently Deleted Recipes).
+  in grams and saves at once; Save Serving Size), then a Delete Recipe button (btn danger, last; only on this screen, not on Match Ingredients). It deletes at once, with no confirm since v86 (saved.js `deleteRecipe`, the same DELETE /api/meals/{id} as Saved's Delete and Add's x), shows the Undo notice and then goes back to the Recipes tab list (see Recently Deleted Recipes).
   The log checklist (Add, Recipes sub-tab only; the recipe screen no longer has Adjust Items) has the same Amount and unit at the top; changing them scales every row by
   the same factor, so amounts changed by hand keep their ratio, and switching units keeps the same share of the recipe. New Recipe,
   Import, Match Ingredients and the recipe screen mark the Recipes tab; Save, Save and Continue, Cancel and Back come back to it.
@@ -547,7 +547,8 @@ Screens: Login, Today, Add, Recipes, Picker, Claude fallback, Settings. Bottom n
 - Install and launch: manifest has 192, 512 and maskable 512 PNG icons plus the SVG, background_color and theme_color match the light background; index.html has
   apple-touch-icon (180), apple-mobile-web-app-capable, status bar style and light/dark theme-color. A fixed `#splash` overlay (icon on --bg) fades out when the first
   screen has rendered, with an inline 6 s safety timeout. No iOS apple-touch-startup-image sizes.
-- Light and dark via prefers-color-scheme. Large tap targets, no confirmation dialogs except destructive deletes of meals. Escape all
+- Light and dark via prefers-color-scheme. Large tap targets, no confirmation dialogs (v86): deletes act at once and offer Undo on the shared toast; the
+  only guard left is Delete Forever, a two step inline button. Escape all
   text with textContent, never innerHTML with data. Register sw.js to cache only the static shell.
 - Meals are one ordered list, five long: Breakfast, Lunch, Dinner, Snack, Dessert (core.MEALS on the server, util.js `MEALS` and `MEAL_LABELS`
   on the client; every selector, chip row, filter, Today group and table subtotal is built from it). Dessert is a full meal after Snack
@@ -621,7 +622,7 @@ GET    /api/entry-groups/{id} -> recipe log item          # own only, 404 otherw
 PATCH  /api/entry-groups/{id} {amount?, unit?, meal?}      # amount and unit: one of its portions (core.recipe_fraction, at most 100 whole
        # recipes); every row is scaled by new fraction / old fraction and worked out again from its food like PATCH /api/entries
        # (the snapshot is scaled when the food is gone or its unit unreachable). meal moves every row.
-DELETE /api/entry-groups/{id} -> {"deleted": id}           # removes every row of the log
+DELETE /api/entry-groups/{id} -> {"deleted": id, "undo": token}   # removes every row of the log; undo puts them all back (v86)
 POST   /api/entry-groups/{id}/copy {day?, meal?, amount?, unit?} -> recipe log item   # logs it again as a new group (Yesterday on Add);
        # meal defaults to the log's own; counts in recipe_logs and tags the recipe when it still exists and a meal is given
 ```
@@ -632,11 +633,11 @@ POST   /api/entry-groups/{id}/copy {day?, meal?, amount?, unit?} -> recipe log i
   holds ingredients, never a recipe inside a recipe.
 - Client: recipeimport.js `isRecipeLog`, `recipeAmountText` ("1 serving", "1/2 serving", "25% of the recipe", "250 g"),
   `entryAmountText`, `saveRecipeRows` and `tickedIds` (Save As Recipe: one ticked row per recipe log standing for its parts), `scaledLog`
-  (live preview), `REMOVE_RECIPE_CONFIRM` ("Remove This Recipe From Today?"). Today's list row and table row look like an entry with a
+  (live preview). Today's list row and table row look like an entry with a
   Recipe badge in place of the source; tapping opens js/recipelog.js (`recipelog` screen, params groupId): name, portion and ingredient
   count, combined calories, macros, macro bar and shown micros (live while the amount changes), Change (Amount and Of the recipe unit,
   Meal, Save Changes, one PATCH with what changed), the read only Ingredients (amount, kcal, source) and Remove Recipe. Remove Recipe and the
-  row's X ask REMOVE_RECIPE_CONFIRM first and delete the group. Yesterday on Add shows a recipe log as one row; tapping opens the same
+  row's X delete the group at once and show Undo on the shared toast (v86; REMOVE_RECIPE_CONFIRM is gone). Yesterday on Add shows a recipe log as one row; tapping opens the same
   screen with params.copy (heading Log Again, button Log, no Remove, Add tab marked), which posts /copy for today.
 
 ## Match With Search, editing on Match Ingredients, Add order (v42)
@@ -734,7 +735,7 @@ POST   /api/entry-groups/{id}/copy {day?, meal?, amount?, unit?} -> recipe log i
   closes it, one at a time; Undo calls restore and repaints the current screen (app.js `ctx.repaint`). Every recipe delete uses saved.js
   `deleteRecipe` (recipe screen, Saved, the x on Add's Recipes list).
 - Recipes tab: Recently Deleted (N) at the bottom, a collapsible section (details) shown only when there is something, with the hint, each
-  recipe's days left and summary line, Restore and Delete Forever (asks `deleteForeverConfirm`). No new hash route.
+  recipe's days left and summary line, Restore and Delete Forever (since v86 a two step inline button, see Undo Instead of Confirms). No new hash route.
 - Tests: tests/test_recipe_trash.py, tests/ui/trash.test.mjs. Shell cache macrolog-shell-v65 (js/trash.js and js/undo.js added to the shell).
 
 ## Auto-Match After Import
@@ -1082,7 +1083,7 @@ GET    /api/photos/{name}  -> image/jpeg, Cache-Control "private, max-age=315360
 - Client: js/photomath.js (pure, tests/ui/photo.test.mjs): photoUrl, photoAlt ("Photo of <name>"), scaledSize (1600), frameSize (Square, Original no
   taller than 1.25 widths), startView, clampView, panView, zoomView (keeps the point under the pinch, zoom 1..4), reframe, cropRect. js/photo.js:
   loadPhotoConfig (cached 30 s, fresh after login and after an admin save), photoSection (heading Photo, the photo in a fixed 4:3 box at most
-  360 px wide with alt text, lazy; Add Photo or Replace Photo and Remove Photo with REMOVE_PHOTO_CONFIRM; only with can_edit), photoThumb (48 px,
+  360 px wide with alt text, lazy; Add Photo or Replace Photo and Remove Photo, with Undo since v86; only with can_edit), photoThumb (48 px,
   decorative alt "", lazy, fixed size), photoFigure, cropPhoto (in page dialog, role dialog, focus trapped, Escape cancels; canvas drag with
   pointer events, pinch, wheel, arrow keys and + or -; Zoom slider; Square or Original; Use Photo, Skip Crop, Cancel; output a JPEG through a
   canvas at most 1600 px), importPhotoChoice.
@@ -1202,7 +1203,7 @@ GET    /api/photos/{name}  -> image/jpeg, Cache-Control "private, max-age=315360
 - `photo_url` is set with PATCH /api/meals/{id} (`{"photo_url": "https://..."}`; null or blank clears it; owner or admin like every recipe write). `core.clean_photo_url` checks input only: text, http or https (any case) with a host, no user name or password, no whitespace, control characters, quotes or angle brackets, at most `PHOTO_URL_MAX` (2000) characters, a valid port; 400 otherwise. The server never fetches the link (no SSRF) and needs no Allow Photos for it, since nothing is stored. Setting or clearing a link counts as an edit (`updated_at`, see Recipe recency).
 - An upload wins over a link: both can be stored, the client shows the upload (`recipecards.js recipePhotoSrc(meal, photosOn)`, which only shows an upload while Allow Photos is on, so with photos off a stored link still shows). DELETE /api/meals/{id}/photo (Remove Photo with photos on) removes the file and also clears `photo_url`; with photos off it answers 403 as before and Remove Photo clears the link through PATCH. Uploads still need Allow Photos and obey Max Photo Size; a photo upload or removal also touches `updated_at`.
 - Links render in an img with `referrerpolicy="no-referrer"`, set before the src; a link that fails to load shows the placeholder (the recipe card removes the img, the hero repaints its placeholder, Cooking drops the photo box). Only http and https links ever reach an img src (`linkPhotoSrc` re-checks a stored value).
-- UI. Recipe screen hero (`photo.js photoHero`): shown while photos are on, when the recipe has a link, or for an editor (so a link can be pasted with photos off); a button labeled Add Photo, or Change Photo when the recipe shows a photo, opens a menu (the `menu.js` three dot pattern) with Upload Photo, Take Photo (the same file chooser with `capture="environment"`, so a phone opens its camera and a computer a file chooser; the same crop step and size limits), Paste Image Link and Remove Photo (confirm, only with something to remove). Upload Photo and Take Photo are left out with photos off. Paste Image Link opens a dialog (`askPhotoLink`) with a text field, Save Link and Cancel; a bad link or a server refusal shows inline and the dialog stays. The Recipes tab card three dot menu carries the same four actions (`photoMenuItems`, `cardMenuItems`; can_edit only), replacing the old Add Photo or Replace Photo item. Pasting a link on a recipe that has an upload says the upload still shows. Cards on the Recipes tab, the hero, the Cooking view and Add's Recipes thumbnails all go through `recipeImage`, `photoFigure` and `recipePhotoSrc`.
+- UI. Recipe screen hero (`photo.js photoHero`): shown while photos are on, when the recipe has a link, or for an editor (so a link can be pasted with photos off); a button labeled Add Photo, or Change Photo when the recipe shows a photo, opens a menu (the `menu.js` three dot pattern) with Upload Photo, Take Photo (the same file chooser with `capture="environment"`, so a phone opens its camera and a computer a file chooser; the same crop step and size limits), Paste Image Link and Remove Photo (Undo since v86, only with something to remove). Upload Photo and Take Photo are left out with photos off. Paste Image Link opens a dialog (`askPhotoLink`) with a text field, Save Link and Cancel; a bad link or a server refusal shows inline and the dialog stays. The Recipes tab card three dot menu carries the same four actions (`photoMenuItems`, `cardMenuItems`; can_edit only), replacing the old Add Photo or Replace Photo item. Pasting a link on a recipe that has an upload says the upload still shows. Cards on the Recipes tab, the hero, the Cooking view and Add's Recipes thumbnails all go through `recipeImage`, `photoFigure` and `recipePhotoSrc`.
 - Prompt after a log. POST /api/meals/{id}/log answers `photo_prompt: true` once per recipe, to the owner only, when Allow Photos is on, the recipe has neither an upload nor a link, and `photo_prompt_dismissed` is not set; answering true sets the flag in the same transaction, so a second log, a reload or another device never asks again, and a log that fails or runs with photos off does not use it up. PATCH `photo_prompt_dismissed` (bool, not an edit) lets a client set or reset it. The client (`photoprompt.js showPhotoPrompt`, called after Log on the recipe screen and on Add's recipe checklist) shows a polite status bar above the bottom nav with "Add a photo of <name>?", a Take Photo button (the capture picker, crop, upload; then "Photo saved.") and Dismiss; it stays 15 seconds, pauses on hover or focus, Escape closes it. Not a push notification. It reuses the Undo bar styles.
 - Duplicate copies `photo_url` (and the uploaded file as before) and does not copy `photo_prompt_dismissed`, so the copy may ask once itself. Delete and Restore keep both.
 - Shell cache macrolog-shell-v81 (review rows with amount, unit, name and note, issue #54; v80 added js/photoprompt.js). Tests: tests/test_recipe_photo_link.py, tests/ui/recipecards.test.mjs, tests/test_static_shell.py.
@@ -1306,4 +1307,29 @@ GET    /api/photos/{name}  -> image/jpeg, Cache-Control "private, max-age=315360
   inline next to what they are about. The Refresh Nutrients summaries stay inline (they list what was filled).
 - js/undo.js `showUndo` (recipe delete) and js/photoprompt.js `showPhotoPrompt` (15 s, Take Photo) are thin wrappers on `toast`;
   no screen builds its own bar. trash.js `UNDO_MS` is toast.js's. Shell cache macrolog-shell-v85 (js/toast.js added).
+
+## Undo Instead of Confirms (v86, simplification phase 1)
+- No `window.confirm` anywhere (tests/ui/trash.test.mjs checks every module). Each delete acts at once and the shared toast offers
+  Undo for 10 s: Today's x on a food or recipe row (list and table), Remove Entry on the picker, Remove Recipe on a recipe log,
+  Delete Recipe (recipe screen, card menu, Saved, Add's x), Remove From My Lists and Delete Food (Saved, Edit Food), Remove Photo
+  (food and recipe, hero and card menu) and the ingredient Remove on the recipe screen. Texts in trash.js: `removedText`
+  ("Removed "Oatmeal"."), `backText` (""Oatmeal" is back."), `deletedFoodText`, `removedFromListsText`, PHOTO_REMOVED, PHOTO_KEPT.
+  REMOVE_RECIPE_CONFIRM, DELETE_FOOD_CONFIRM, REMOVE_PHOTO_CONFIRM, `deleteRecipeConfirm` and `deleteForeverConfirm` are gone.
+- Delete Forever on Recently Deleted keeps a guard, inline: the first tap arms it (label FOREVER_AGAIN "Tap Again to Delete", filled
+  red, aria-label from `foreverAria`) for FOREVER_ARM_MS (4 s); a second tap in that time purges. It then falls back on its own.
+- Server (core.py): DELETE /api/entries/{id}, DELETE /api/entry-groups/{id}, DELETE /api/foods/{id} and POST
+  /api/saved/favorites/{id}/remove keep what they removed in `undo_stash(token, user_id, kind, payload JSON, created_at)` and answer
+  `undo` (a random token). POST /api/undo {"token"} puts it back once, for its own user only, within UNDO_KEEP_HOURS (24; older
+  rows are dropped whenever a new one is stored); an unknown, used, expired or other user's token is 404 "This can no longer be
+  undone.", a missing one 400. kind entries: the entry rows and, when the delete removed it, their entry_groups row, put back with
+  their own ids and created_at (`put_row`: a new id only when another row took the old one, entries follow their group's new id; a
+  row whose group is gone by then comes back as a plain entry). kind food (`food_lists`, `put_food_lists`): favorite, meal tags,
+  hidden_foods, deleted_foods and foods.deleted as they were before. Recipe delete keeps its own restore (POST /api/meals/{id}/restore).
+- Client: api.js `undo(token)`. app.js `ctx.removed(name, r)` shows the toast for an entry or recipe log and repaints after Undo
+  (`ctx.repaint` keeps Today's place). saved.js `foodUndo` for food deletes. Photo removal is the one change that waits: the photo
+  leaves the screen at once and the server call (DELETE photo, or PATCH photo_url null for a link) is the toast's commit, sent when the
+  bar closes without Undo, on the next screen change or on pagehide, and only while no new photo was chosen (photo.js `removeLater`).
+  `recipePhotoAction(key, meal, say, undone)` takes a repaint for after Undo and returns PHOTO_REMOVED without a second toast.
+- Guide bullets say Undo instead of asks first. Tests: tests/test_undo.py, tests/ui/trash.test.mjs, mealfilter.test.mjs.
+  Shell cache macrolog-shell-v86.
 

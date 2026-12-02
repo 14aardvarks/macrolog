@@ -464,9 +464,6 @@ export function sentence(text) {
 // "1 item", "2 items". Counts of things shown in lists use this, so a single one never reads "1 items".
 export function plural(n, one, many = one + 's') { return n + ' ' + (n === 1 ? one : many); }
 
-// Confirm text for deleting a food, the same everywhere (Saved, the edit form). Deleting only hides it: the log and recipes keep it.
-export const DELETE_FOOD_CONFIRM = 'Delete This Food? ' + sentence('It will be removed from your lists') + ' ' + sentence('Past log entries and recipes keep it');
-
 // Where a food came from. The stored values are off, fdc, custom and ai (a barcode is only how a food was found, not a source).
 const SOURCE_LABELS = { off: 'Open Food Facts', fdc: 'USDA', custom: 'Custom', ai: 'Claude' };
 export function sourceLabel(source) { return Object.prototype.hasOwnProperty.call(SOURCE_LABELS, source) ? SOURCE_LABELS[source] : ''; }

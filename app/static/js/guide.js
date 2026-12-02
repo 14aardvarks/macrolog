@@ -9,6 +9,7 @@ export const GUIDE = [
     'Scan Barcode starts the camera at once.',
     'No camera? Take a photo of the barcode, or type the digits under it.',
     'Set the amount, then tap Log.',
+    'Tap x on a Today row to remove it. Undo in the notice brings it back.',
   ] },
   { heading: 'Search Sources', bullets: [
     'Source above the search box picks where to look. It stays for this visit.',
@@ -54,6 +55,7 @@ export const GUIDE = [
   { heading: 'Saved and Meal Tags', bullets: [
     'Settings, then Saved, lets you tag, rename, edit and delete.',
     'Delete Food hides a food from your lists. Past log entries and recipes keep it.',
+    'Nothing asks first. Undo in the notice puts the food back in your lists.',
     'Logging, favoriting or scanning a deleted food brings it back.',
     'Untagged items show under every meal. Logging with a meal adds its tag.',
   ] },
@@ -75,7 +77,7 @@ export const GUIDE = [
     'The recipe screen lists the ingredients, then the steps.',
     'Edit Steps adds, changes, reorders or removes steps. Steps never change nutrition.',
     'The same screen has meal tags, Rename, Steps and Serving Size.',
-    'Delete Recipe at the bottom asks first, then returns to the Recipes tab.',
+    'Delete Recipe at the bottom returns to the Recipes tab, with Undo.',
     'Add, then Recipes, still logs a recipe straight from Add.',
   ] },
   { heading: 'Recently Deleted Recipes', bullets: [
@@ -83,7 +85,7 @@ export const GUIDE = [
     'Deleted recipes wait in Recently Deleted at the bottom of the Recipes tab.',
     'They stay 30 days, then are removed for good.',
     'Restore brings back the ingredients, steps, tags, servings, yield and sharing.',
-    'Delete Forever asks first and cannot be undone.',
+    'Delete Forever needs a second tap within a few seconds. It cannot be undone.',
     'Logged recipes stay on Today and in your history.',
   ] },
   { heading: 'Shared Recipes', bullets: [
@@ -191,7 +193,7 @@ export const GUIDE = [
     'Add Photo sits on the recipe screen and on Edit Food for your own foods.',
     'Crop before saving: drag to move, zoom with the slider or a pinch.',
     'Skip Crop keeps the whole photo. Large photos are made smaller first.',
-    'Replace Photo swaps it. Remove Photo deletes it after asking.',
+    'Replace Photo swaps it. Remove Photo offers Undo for a few seconds.',
     'On a recipe, Add Photo or Change Photo also offers Take Photo and Paste Image Link.',
     'A pasted http or https link needs no setting. An uploaded photo wins over it.',
     'After you log a recipe with no photo, a notice offers Take Photo once.',

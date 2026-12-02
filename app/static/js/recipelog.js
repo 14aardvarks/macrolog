@@ -4,7 +4,7 @@
 import { api } from './api.js';
 import { h, field, message, show, select, sourceBadge, kcalCue, checkBlock, weightTagNode } from './dom.js';
 import { MEALS, MEAL_LABELS, fmtNum, qtyText, amountText, amountMemo, ingredientText } from './util.js';
-import { portionUnits, portionFraction, portionAmount, recipeAmountText, scaledLog, partsText, REMOVE_RECIPE_CONFIRM } from './recipeimport.js';
+import { portionUnits, portionFraction, portionAmount, recipeAmountText, scaledLog, partsText } from './recipeimport.js';
 import { fillMacroBar } from './chart.js';
 import { microGrid } from './micros.js';
 
@@ -78,9 +78,12 @@ export async function renderRecipeLog(root, params, ctx) {
     }
   }
   const removeStatus = h('div', { 'aria-live': 'polite' });
-  async function remove() {
-    if (!window.confirm(REMOVE_RECIPE_CONFIRM)) return;
-    try { await api.deleteGroup(log.group_id); await ctx.go('today', {}, true); } catch (e) { show(removeStatus, message(e.message, 'error')); }
+  async function remove() {  // at once, with Undo on the shared toast (v86)
+    try {
+      const r = await api.deleteGroup(log.group_id);
+      await ctx.go('today', {}, true);
+      if (ctx.removed) ctx.removed(log.name, r);
+    } catch (e) { show(removeStatus, message(e.message, 'error')); }
   }
 
   const parts = h('ul', { class: 'list recipe-ings' }, (log.parts || []).map((p) => {

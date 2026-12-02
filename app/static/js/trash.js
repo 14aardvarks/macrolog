@@ -12,14 +12,22 @@ export function purgeDays(v) {
   return Number.isFinite(n) && n > 0 ? Math.round(n) : RECIPE_PURGE_DAYS;
 }
 
-export function deleteRecipeConfirm(name, days) {
-  return 'Delete This Recipe? ' + sentence('"' + name + '" moves to Recently Deleted for ' + purgeDays(days) + ' days, then is removed for good')
-    + ' ' + sentence('Entries already in your log stay');
+// Delete Forever is the one action with a guard (v86): a two step inline button, no dialog. The first tap arms it and changes
+// its label to FOREVER_AGAIN for FOREVER_ARM_MS; a second tap in that time deletes for good.
+export const FOREVER_LABEL = 'Delete Forever';
+export const FOREVER_AGAIN = 'Tap Again to Delete';
+export const FOREVER_ARM_MS = 4000;
+export function foreverAria(name, armed) {
+  return armed ? 'Tap again to delete ' + name + ' forever. It cannot be restored.' : 'Delete ' + name + ' Forever';
 }
 
-export function deleteForeverConfirm(name) {
-  return 'Delete Forever? ' + sentence('"' + name + '" is removed for good and cannot be restored') + ' ' + sentence('Entries already in your log stay');
-}
+// Undo notices on the shared toast (v86): every delete acts at once and offers Undo instead of asking first.
+export function removedText(name) { return 'Removed "' + name + '".'; }
+export function backText(name) { return '"' + name + '" is back.'; }
+export function deletedFoodText(name) { return 'Deleted "' + name + '".'; }
+export function removedFromListsText(name) { return 'Removed "' + name + '" from your lists.'; }
+export const PHOTO_REMOVED = 'Photo removed.';
+export const PHOTO_KEPT = 'Photo kept.';
 
 export function deletedNoticeText(name) { return sentence('"' + name + '" moved to Recently Deleted'); }
 export function restoredText(name) { return sentence('"' + name + '" is back in your recipes'); }

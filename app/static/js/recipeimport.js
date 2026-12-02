@@ -556,7 +556,6 @@ export function scaledLog(log, fraction) {
   return out;
 }
 
-export const REMOVE_RECIPE_CONFIRM = 'Remove This Recipe From Today? ' + sentence('All of its ingredients are removed from your log');
 export const partsText = (n) => plural(n, 'ingredient');
 
 // ---------- Import Recipe photos ----------

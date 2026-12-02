@@ -3,10 +3,11 @@ import { api } from './api.js';
 import { h, clear, field, message, show, select, sourceBadge, kcalCue } from './dom.js';
 import { refreshAllControl } from './refresh.js';
 import { recipeSubText } from './recipeimport.js';
-import { deleteRecipeConfirm } from './trash.js';
+import { backText, deletedFoodText, removedFromListsText } from './trash.js';
 import { showUndo } from './undo.js';
+import { toast } from './toast.js';
 import { loadPhotoConfig, photoThumb } from './photo.js';
-import { DELETE_FOOD_CONFIRM, MEALS, MEAL_LABELS, toggleMeal, fmtNum, amountText, SAVED_FILTERS, SAVED_FILTER_LABELS, filterSavedItems, pageOf, PAGE_SIZE } from './util.js';
+import { MEALS, MEAL_LABELS, toggleMeal, fmtNum, amountText, SAVED_FILTERS, SAVED_FILTER_LABELS, filterSavedItems, pageOf, PAGE_SIZE } from './util.js';
 
 const title = (f) => (f.brand ? f.name + ' (' + f.brand + ')' : f.name);
 
@@ -30,24 +31,27 @@ export function chips(meals, save, status) {
 // Favorites have no sub line, so the source gets a small line of its own.
 const sourceLine = (food) => { const b = sourceBadge(food.source, true); return b ? h('span', { class: 'item-sub' }, b) : null; };
 
+// Remove From My Lists and Delete Food act at once and offer Undo on the shared toast (v86). Undo puts back the favorite, its
+// meal tags and the hidden or deleted state exactly (POST /api/undo), then repaints.
+export function foodUndo(text, name, r, again) {
+  return toast(text, { undo: async () => { await api.undo(r.undo); await again(); return backText(name); } });
+}
+
 function favoriteRow(fav, again) {
   const status = h('div', { 'aria-live': 'polite' });
   const remove = h('button', { class: 'btn', type: 'button', onclick: async () => {
-    if (!window.confirm('Remove "' + fav.food.name + '" from your favorites, tags, Recent and Yesterday? Your past log stays.')) return;
-    try { await api.removeFromLists(fav.food.id); await again(); } catch (e) { show(status, message(e.message, 'error')); }
+    try { const r = await api.removeFromLists(fav.food.id); await again(); foodUndo(removedFromListsText(fav.food.name), fav.food.name, r, again); } catch (e) { show(status, message(e.message, 'error')); }
   } }, 'Remove From My Lists');
   const del = h('button', { class: 'btn', type: 'button', onclick: async () => {
-    if (!window.confirm(DELETE_FOOD_CONFIRM)) return;
-    try { await api.deleteFood(fav.food.id); await again(); } catch (e) { show(status, message(e.message, 'error')); }
+    try { const r = await api.deleteFood(fav.food.id); await again(); foodUndo(deletedFoodText(fav.food.name), fav.food.name, r, again); } catch (e) { show(status, message(e.message, 'error')); }
   } }, 'Delete Food');
   return h('li', { class: 'saved-item' }, photoThumb(fav.food), h('span', { class: 'item-title' }, title(fav.food)), sourceLine(fav.food),
     chips(fav.meals, async (m) => { await api.favoriteTags(fav.food.id, m); fav.meals = m; }, status), h('div', { class: 'row wrap' }, remove, del), status);
 }
 
-// Asks Delete This Recipe?, then deletes (a soft delete: the recipe moves to Recently Deleted) and shows the Undo notice.
-// onRestored(meal) runs after Undo. Resolves true when deleted, false when cancelled.
+// Deletes at once (a soft delete: the recipe moves to Recently Deleted) and shows the Undo notice; no confirm since v86.
+// onRestored(meal) runs after Undo. Resolves true once deleted.
 export async function deleteRecipe(rec, onRestored) {
-  if (!window.confirm(deleteRecipeConfirm(rec.name))) return false;
   await api.deleteMeal(rec.id);
   showUndo(rec, onRestored);
   return true;
@@ -87,8 +91,7 @@ export function recipeRow(rec, again, ctx, opts) {
 function foodRowMine(food, ctx, again) {
   const status = h('div', { 'aria-live': 'polite' });
   const del = async () => {
-    if (!window.confirm(DELETE_FOOD_CONFIRM)) return;
-    try { await api.deleteFood(food.id); await again(); } catch (e) { show(status, message(e.message, 'error')); }
+    try { const r = await api.deleteFood(food.id); await again(); foodUndo(deletedFoodText(food.name), food.name, r, again); } catch (e) { show(status, message(e.message, 'error')); }
   };
   return h('li', { class: 'saved-item' }, photoThumb(food), h('span', { class: 'item-title' }, title(food)),
     h('span', { class: 'item-sub' }, amountText(food.serving_amount, food.serving_unit) + ' - ' + fmtNum(food.kcal, 0) + ' kcal', ' ', sourceBadge(food.source, true), kcalCue(food)),

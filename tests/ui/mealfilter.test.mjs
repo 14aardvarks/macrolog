@@ -75,7 +75,8 @@ test('toggleMeal adds and removes in meal order', () => {
   assert.deepEqual(toggleMeal(undefined, 'lunch'), ['lunch']);
 });
 
-import { plural, DELETE_FOOD_CONFIRM } from '../../app/static/js/util.js';
+import { plural } from '../../app/static/js/util.js';
+import { deletedFoodText, removedFromListsText } from '../../app/static/js/trash.js';
 
 test('emptyText for Past Foods names the meal', () => {
   assert.equal(emptyText('recent', 'all', true), 'No past foods yet. Foods you log show up here.');
@@ -89,7 +90,7 @@ test('plural uses the singular for exactly one', () => {
   assert.equal(plural(3, 'box', 'boxes'), '3 boxes');
 });
 
-test('delete food confirm says exactly what happens', () => {
-  assert.equal(DELETE_FOOD_CONFIRM, 'Delete This Food? It will be removed from your lists. Past log entries and recipes keep it.');
-  assert.ok(!DELETE_FOOD_CONFIRM.includes('—'));
+test('delete food asks nothing and says what happened, with Undo', () => {
+  assert.equal(deletedFoodText('Oats'), 'Deleted "Oats".');
+  assert.equal(removedFromListsText('Oats'), 'Removed "Oats" from your lists.');
 });

@@ -18,7 +18,7 @@ def test_delete_logged_food_keeps_entries_and_totals(a, env):
     log(a, f, amount=100, meal="lunch")
     before = day(a)
     r = a.delete(f"/api/foods/{f['id']}")
-    assert r.status_code == 200 and r.json() == {"deleted": f["id"], "everyone": True}
+    assert r.status_code == 200 and {k: v for k, v in r.json().items() if k != "undo"} == {"deleted": f["id"], "everyone": True}
     after = day(a)
     assert after["entries"] == before["entries"] and after["totals"] == before["totals"]
     assert all(e["name"] == "Mystery" for e in after["entries"])
@@ -110,7 +110,7 @@ def test_custom_food_used_by_another_user_is_hidden_only_for_the_creator(a, b):
 
 def test_someone_elses_custom_food_can_be_hidden_for_me_only(a, b):
     f = food(a, SALT)
-    assert b.delete(f"/api/foods/{f['id']}").json() == {"deleted": f["id"], "everyone": False}
+    assert b.delete(f"/api/foods/{f['id']}").json()["everyone"] is False
     assert f["id"] in search_ids(a, "mystery") and f["id"] not in search_ids(b, "mystery")
 
 

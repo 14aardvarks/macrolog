@@ -3,6 +3,7 @@
 // from GET /api/photo-config (the admin switch Allow Photos, off by default); when off nothing here shows.
 import { api } from './api.js';
 import { toast } from './toast.js';
+import { PHOTO_REMOVED, PHOTO_KEPT } from './trash.js';
 import { h, svg, clear, show, message, loadImage } from './dom.js';
 import { sentence } from './util.js';
 import { placeholderTone, recipePhotoSrc, photoMenuItems, photoButtonLabel, photoLinkCheck, linkPhotoSrc } from './recipecards.js';
@@ -10,7 +11,6 @@ import { menuButton } from './menu.js';
 import { photoUrl, photoAlt, scaledSize, frameSize, startView, panView, zoomView, reframe, cropRect, viewScale, pointerDistance,
   FRAMES, FRAME_LABELS, ZOOM_MAX, PHOTO_MAX_SIDE } from './photomath.js';
 
-export const REMOVE_PHOTO_CONFIRM = 'Remove This Photo? ' + sentence('The photo is deleted from the server');
 
 let cfg = { enabled: false, max_mb: 5 };
 let loaded = 0;
@@ -236,12 +236,16 @@ export async function choosePhoto(item, kind, say, capture) {
   return r.photo;
 }
 
-// Remove a photo after REMOVE_PHOTO_CONFIRM. Resolves true when removed.
-async function removePhoto(item, kind) {
-  if (!window.confirm(REMOVE_PHOTO_CONFIRM)) return false;
-  await (kind === 'food' ? api.deleteFoodPhoto(item.id) : api.deleteMealPhoto(item.id));
-  item.photo = null;
-  return true;
+// Remove Photo (v86): no confirm. The photo leaves the screen at once and the toast offers Undo; the server deletes it only when
+// the toast closes without Undo, the screen changes or the page is hidden (toast opts.commit), and only if no new photo was
+// chosen meanwhile. send() makes the server call; undone() repaints after Undo.
+function removeLater(item, keep, send, undone) {
+  const before = {};
+  keep.forEach((k) => { before[k] = item[k]; item[k] = null; });
+  toast(PHOTO_REMOVED, {
+    undo: async () => { Object.assign(item, before); undone(); return PHOTO_KEPT; },
+    commit: () => { if (keep.every((k) => item[k] == null)) send().catch((e) => toast(e.message || 'Could not remove the photo.')); },
+  });
 }
 
 // The Paste Image Link dialog. save(url) stores the link (null clears it) and may throw an Error whose message is shown in the
@@ -292,18 +296,19 @@ export function askPhotoLink(current, save) {
 }
 
 // Run one photo menu action (recipecards.js photoMenuItems) on a recipe the user can edit. Resolves the text to show when something
-// changed (the recipe object is updated in place), or '' when the user cancelled. Throws an Error with a message for the user.
-export async function recipePhotoAction(key, meal, say) {
+// changed (the recipe object is updated in place), or '' when the user cancelled or the action shows its own toast (Remove Photo,
+// with Undo; then undone() repaints after Undo and the caller repaints at once). Throws an Error with a message for the user.
+export async function recipePhotoAction(key, meal, say, undone) {
   if (key === 'photo-upload' || key === 'photo-take') return (await choosePhoto(meal, 'meal', say, key === 'photo-take')) ? 'Photo saved.' : '';
   if (key === 'photo-link') {
     const saved = await askPhotoLink(meal.photo_url, async (url) => { meal.photo_url = (await api.patchMeal(meal.id, { photo_url: url })).photo_url; });
     if (!saved) return '';
     return meal.photo_url && photosOn() && photoUrl(meal.photo) ? 'Link saved. The uploaded photo still shows. Remove Photo to use the link.' : 'Photo link saved.';
   }
-  if (key === 'photo-remove') {
-    if (!window.confirm(REMOVE_PHOTO_CONFIRM)) return '';
-    if (photosOn() && meal.photo) { await api.deleteMealPhoto(meal.id); meal.photo = null; meal.photo_url = null; } else { await api.patchMeal(meal.id, { photo_url: null }); meal.photo_url = null; }
-    return 'Photo removed.';
+  if (key === 'photo-remove') {  // an upload is deleted (which clears the link too), else the link is cleared
+    const upload = photosOn() && meal.photo;
+    removeLater(meal, ['photo', 'photo_url'], () => (upload ? api.deleteMealPhoto(meal.id) : api.patchMeal(meal.id, { photo_url: null })), undone || (() => {}));
+    return PHOTO_REMOVED;
   }
   return '';
 }
@@ -333,11 +338,11 @@ export function photoHero(meal, canEdit) {
   async function act(key) {
     show(status, null);
     try {
-      const text = await recipePhotoAction(key, meal, (t) => show(status, message(t)));
+      const text = await recipePhotoAction(key, meal, (t) => show(status, message(t)), () => { failed = false; paint(true); });
       if (!text) return;
       failed = false;
       show(status, null);
-      toast(text);
+      if (text !== PHOTO_REMOVED) toast(text);  // Remove Photo shows its own toast with Undo
       paint(true);
     } catch (e) { show(status, message(e.message, 'error')); }
   }
@@ -372,13 +377,12 @@ export function photoSection(item, kind, canEdit, onChange) {
       if (onChange) onChange(item.photo);
     } catch (e) { show(status, message(e.message, 'error')); }
   }
-  async function drop() {
-    try {
-      if (!(await removePhoto(item, kind))) return;
-      show(status, message('Photo removed.'));
-      paint(true);
-      if (onChange) onChange(null);
-    } catch (e) { show(status, message(e.message, 'error')); }
+  function drop() {
+    show(status, null);
+    removeLater(item, ['photo'], () => (kind === 'food' ? api.deleteFoodPhoto(item.id) : api.deleteMealPhoto(item.id)),
+      () => { paint(true); if (onChange) onChange(item.photo); });
+    paint(true);
+    if (onChange) onChange(null);
   }
   paint(false);
   return h('div', null, h('h2', null, 'Photo'), box, status);
