@@ -179,6 +179,22 @@ const KNOWN_UNITS = ['g', 'kg', 'oz', 'lb', 'ml', 'l', 'floz', 'cup', 'tbsp', 't
 export function unitChoices(units) {
   return (units || []).filter((u) => u.unit !== '').map((u) => ({ value: u.unit, label: u.unit === 'count' ? 'count' : u.label, estimated: !!u.estimated }));
 }
+// The picker's unit wheel (v98, logging audit P12) starts short: the label unit, the unit in use, serving, g, oz and every unit of
+// the food's own (count, slice, clove...), then a More Units row, then Custom last. The rest (% of serving, lb, kg, cups, spoons,
+// ml, fl oz, l) waits behind More Units until it is picked. units: the picker's list with Custom (unit '') last. Returns rows that
+// are unit objects, or MORE_UNITS. expanded (or nothing to hide) gives every unit in its own order.
+export const MORE_UNITS = { more: true, unit: null, label: 'More Units' };
+const LATER_UNITS = [PCT_UNIT, 'lb', 'kg', 'l', 'ml', 'floz', 'cup', 'tbsp', 'tsp'];
+export function unitRows(units, current, expanded) {
+  const list = units || [];
+  const label = list.length ? list[0].unit : null;
+  const later = (u) => u.unit !== '' && u.unit !== label && u.unit !== current && LATER_UNITS.includes(u.unit);
+  if (expanded || !list.some(later)) return list.slice();
+  const main = list.filter((u) => !later(u) && u.unit !== '');
+  const custom = list.filter((u) => u.unit === '');
+  return [...main, MORE_UNITS, ...custom];
+}
+
 // True for a typed unit (not blank, not one of the choices).
 export function isCustomUnit(unit, choices) {
   return !!unit && !(choices || []).some((c) => c.value === unit);

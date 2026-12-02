@@ -1511,3 +1511,13 @@ GET    /api/photos/{name}  -> image/jpeg, Cache-Control "private, max-age=315360
   many label servings, whatever unit shows. On finishing, the unit wheel moves to serving and the amount is set (only for foods with
   the serving unit; otherwise the text is checked as a plain amount). The typed box is not marked invalid for such text.
 - Tests: tests/ui/typing.test.mjs. Shell cache macrolog-shell-v97.
+
+## A Shorter Unit Wheel (v98, simplification phase 2, logging audit P12)
+- util.js `unitRows(units, current, expanded)`: the picker's unit wheel starts with the label unit, the unit in use, serving, g, oz
+  and every unit of the food's own (count, slice, clove, egg...), in their usual order, then a More Units row (MORE_UNITS), then
+  Custom last. % of serving, lb, kg, l, ml, fl oz, cup, tbsp and tsp wait behind More Units unless one of them is the label unit or
+  the unit in use. With nothing to hide there is no More Units row. A plain 1 cup food goes from 13 rows to 6.
+- Picking More Units (scrolling onto it, tapping it or Enter) shows every unit in the old order, with the unit in use still chosen
+  and the amount unchanged; it stays expanded for that visit. picker.js `paintUnits` builds the rows; `pickUnit(i)` maps a row back
+  to the units list, so conversions, the 2x shortcut and Custom work as before.
+- Tests: tests/ui/unitwheel.test.mjs. Shell cache macrolog-shell-v98.

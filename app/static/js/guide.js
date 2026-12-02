@@ -43,6 +43,7 @@ export const GUIDE = [
     'Servings count in quarters, like 1/4 or 1 1/2, or 0.25 and 1.5.',
     'Choose fractions or decimals in Settings, under Show amounts as.',
     'Fractions cover servings, cups, spoons and counts. Grams and ounces stay decimal.',
+    'Less used units, like tbsp or ml, wait under More Units on the unit wheel.',
     'The last unit is Custom. Type your own, like shell or scoop.',
     'A unit you type counts like count, with no conversion. Empty stays blank.',
     'Count shows only for foods counted by the piece, like 1 egg.',

@@ -5,7 +5,7 @@ import { microGrid } from './micros.js';
 import { refreshControl } from './refresh.js';
 import {
   MEALS, MEAL_LABELS, canRefresh, parseAmount, fmtNum, fmtAmount, indexFromScroll, debounce, guessMeal,
-  CUSTOM_UNIT_LABEL, CUSTOM_UNIT_MAX, servingShortcut, CUSTOM_UNIT_HINT, CUSTOM_NO_WEIGHT, cleanUnitText, unitToSave, unitChoices, initialPick, startPreset, convertAmount, gramsFor, SERVING, PCT, amountText, amountLabel, amountValues, withValue, rowAmountText, qtyText, amountMemo, roundTo, aiMicrosText,
+  CUSTOM_UNIT_LABEL, CUSTOM_UNIT_MAX, servingShortcut, unitRows, CUSTOM_UNIT_HINT, CUSTOM_NO_WEIGHT, cleanUnitText, unitToSave, unitChoices, initialPick, startPreset, convertAmount, gramsFor, SERVING, PCT, amountText, amountLabel, amountValues, withValue, rowAmountText, qtyText, amountMemo, roundTo, aiMicrosText,
 } from './util.js';
 
 const ROW = 44;
@@ -91,7 +91,9 @@ export async function renderPicker(root, params, ctx) {
   const meal = params.meal !== undefined ? params.meal : (ctx.settings && ctx.settings.default_meal) || guessMeal(new Date().getHours());
   const mealSel = select(meals, meal || 'none', { 'aria-label': 'Meal' });
 
-  const unitWheel = makeWheel('unit-', 'Unit', (i) => pickUnit(i), () => {});
+  let unitList = [];  // the unit wheel's rows, see paintUnits
+  let moreShown = false;
+  const unitWheel = makeWheel('unit-', 'Unit', (i) => pickUnit(i), (i) => { if (unitList[i] && unitList[i].more) pickUnit(i); });
   // The chosen amount looks like a field (outline and a pencil): tapping it, or Enter, types the amount. No Type button (v87).
   const amtWheel = makeWheel('amt-', 'Amount. Tap the chosen amount or press Enter to type it', (i) => setAmount(amtValues[i]), (i, was) => { if (was) startTyping(); });
   amtWheel.wrap.classList.add('amt-wrap');
@@ -141,7 +143,7 @@ export async function renderPicker(root, params, ctx) {
   const preview = debounce(runPreview, 180);
   paintStar();
   paintWord();
-  unitWheel.set(units.map((u) => ({ text: u.label, est: u.estimated })), st.idx);
+  paintUnits();
   buildAmounts();
   paintGrams();
   runPreview();
@@ -158,8 +160,17 @@ export async function renderPicker(root, params, ctx) {
     amtValues = r.values;
     amtWheel.set(amtValues.map((v) => ({ text: amountLabel(st.unit, v) })), r.index);
   }
-  // Keep the same quantity in the new unit, then refresh macros.
-  function pickUnit(idx) {
+  // The unit wheel's rows (util.js unitRows): short until More Units is picked, then every unit (v98). Placing never reports a pick.
+  function paintUnits() {
+    unitList = unitRows(units, st.unit, moreShown);
+    unitWheel.set(unitList.map((u) => ({ text: u.label, est: u.estimated })), Math.max(0, unitList.findIndex((u) => u.unit === st.unit)));
+  }
+  // Keep the same quantity in the new unit, then refresh macros. i is a wheel row; More Units shows every unit and keeps the unit.
+  function pickUnit(i) {
+    const row = unitList[i];
+    if (!row) return;
+    if (row.more) { moreShown = true; paintUnits(); return; }
+    const idx = units.indexOf(row);
     if (idx === st.idx && units[idx].unit === st.unit) return;
     const next = units[idx];
     st.amount = convertAmount(units, st.ref.amount, st.ref.unit, next.unit);
@@ -208,7 +219,7 @@ export async function renderPicker(root, params, ctx) {
     if (n != null && st.unit !== SERVING) {  // the unit wheel moves to serving
       st.unit = SERVING;
       st.idx = units.findIndex((u) => u.unit === SERVING);
-      unitWheel.set(units.map((u) => ({ text: u.label, est: u.estimated })), st.idx);
+      paintUnits();
       paintWord();
     }
     if (v != null && v > 0) { st.amount = v; st.ref = { amount: v, unit: st.unit }; }
