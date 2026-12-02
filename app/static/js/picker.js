@@ -5,7 +5,7 @@ import { microGrid } from './micros.js';
 import { refreshControl } from './refresh.js';
 import {
   MEALS, MEAL_LABELS, canRefresh, parseAmount, fmtNum, fmtAmount, indexFromScroll, debounce, guessMeal,
-  CUSTOM_UNIT_LABEL, CUSTOM_UNIT_MAX, CUSTOM_UNIT_HINT, CUSTOM_NO_WEIGHT, cleanUnitText, unitToSave, unitChoices, initialPick, startPreset, convertAmount, gramsFor, SERVING, PCT, amountText, amountLabel, amountValues, withValue, rowAmountText, qtyText, amountMemo, roundTo, aiMicrosText,
+  CUSTOM_UNIT_LABEL, CUSTOM_UNIT_MAX, servingShortcut, CUSTOM_UNIT_HINT, CUSTOM_NO_WEIGHT, cleanUnitText, unitToSave, unitChoices, initialPick, startPreset, convertAmount, gramsFor, SERVING, PCT, amountText, amountLabel, amountValues, withValue, rowAmountText, qtyText, amountMemo, roundTo, aiMicrosText,
 } from './util.js';
 
 const ROW = 44;
@@ -136,6 +136,8 @@ export async function renderPicker(root, params, ctx) {
     // Meal and Log stay in reach above the bottom nav (v87, js/style.css .sticky-actions), so no scroll is needed to log or save.
     stickyActions(status, adjust != null ? null : mealSel, logBtn)));
 
+  // Editing a logged entry (v97, logging audit P11): the amount opens ready to type, selected, so a new number and Enter save it.
+  if (edit) root.addEventListener('mounted', () => setTimeout(startTyping, 0));
   const preview = debounce(runPreview, 180);
   paintStar();
   paintWord();
@@ -188,15 +190,27 @@ export async function renderPicker(root, params, ctx) {
   }
   function onType() {
     const v = typedMemo.value(amountIn.value);
-    amountIn.setAttribute('aria-invalid', v != null && v > 0 ? 'false' : 'true');
+    amountIn.setAttribute('aria-invalid', (v != null && v > 0) || shortcut(amountIn.value) != null ? 'false' : 'true');
+  }
+  // "2x" or "2 servings" (v97): that many label servings, when the food has the serving unit.
+  function shortcut(text) {
+    const n = servingShortcut(text);
+    return n != null && units.some((u) => u.unit === SERVING) ? n : null;
   }
   // Apply the typed amount (when valid) and go back to the wheel. cancel keeps the old amount.
   function finishTyping(cancel, refocus) {
     if (!typing) return;
     typing = false;
-    const v = cancel ? null : typedMemo.value(amountIn.value);
+    const n = cancel ? null : shortcut(amountIn.value);
+    const v = cancel ? null : n != null ? n : typedMemo.value(amountIn.value);
     typeBox.hidden = true;
     amtWheel.wrap.hidden = false;
+    if (n != null && st.unit !== SERVING) {  // the unit wheel moves to serving
+      st.unit = SERVING;
+      st.idx = units.findIndex((u) => u.unit === SERVING);
+      unitWheel.set(units.map((u) => ({ text: u.label, est: u.estimated })), st.idx);
+      paintWord();
+    }
     if (v != null && v > 0) { st.amount = v; st.ref = { amount: v, unit: st.unit }; }
     buildAmounts();
     paintGrams();
@@ -204,6 +218,7 @@ export async function renderPicker(root, params, ctx) {
     if (refocus) amtWheel.el.focus();
   }
   function onAmountKey(e) {
+    if (e.key === 'Enter' && edit) { e.preventDefault(); save(); return; }  // editing a logged entry: Enter saves (v97)
     if (e.key === 'Enter') { e.preventDefault(); finishTyping(false, true); }
     else if (e.key === 'Escape') { e.preventDefault(); finishTyping(true, true); }
   }

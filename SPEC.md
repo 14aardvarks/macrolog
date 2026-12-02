@@ -1501,3 +1501,13 @@ GET    /api/photos/{name}  -> image/jpeg, Cache-Control "private, max-age=315360
   Save and Choose Amount (save, then the picker). In a recipe flow the one button is Save and Continue (to the picker). The Meal
   stays in the footer next to Save and Log, the same place as on the picker, instead of a field in the form.
 - Tests: tests/test_quick_log.py, tests/ui/label.test.mjs. Shell cache macrolog-shell-v96.
+
+## Faster Amount Typing (v97, simplification phase 2, logging audit P11 and P13)
+- Editing a logged entry (picker with entryId, opened from a Today row): the amount opens in typing mode at once (startTyping on
+  the screen's mounted event, after render moves focus), its text selected, so a new number and Enter save it (Enter calls save,
+  Save Changes). Escape goes back to the wheel. A new log keeps Enter as before (back to the wheel), so the picker still never
+  logs without the Log button.
+- Typed serving shortcuts (util.js `servingShortcut`): "2x", "2 x", "2×", "1/2x", "2 servings", "1 serving", "2 srv" mean that
+  many label servings, whatever unit shows. On finishing, the unit wheel moves to serving and the amount is set (only for foods with
+  the serving unit; otherwise the text is checked as a plain amount). The typed box is not marked invalid for such text.
+- Tests: tests/ui/typing.test.mjs. Shell cache macrolog-shell-v97.

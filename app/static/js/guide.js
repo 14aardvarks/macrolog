@@ -37,6 +37,8 @@ export const GUIDE = [
     'Two wheels: amount on the left, unit on the right.',
     'Scroll, use the arrow keys, or tap a row to pick it.',
     'Tap the chosen amount to type it. Try 1/2 or 1,5.',
+    'Type 2x or 2 servings for two label servings, in any unit.',
+    'Tap a Today row to change it. Type the new amount, then Enter.',
     'Meal and Log stay at the bottom, just above the tabs.',
     'Servings count in quarters, like 1/4 or 1 1/2, or 0.25 and 1.5.',
     'Choose fractions or decimals in Settings, under Show amounts as.',

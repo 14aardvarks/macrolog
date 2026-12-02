@@ -42,6 +42,15 @@ export function parseAmount(text) {
   return null;
 }
 
+// "2x", "2 x", "1/2x", "2 servings", "1 serving", "2 srv" (v97, logging audit P13): that many label servings, whatever unit the
+// picker shows. Returns the number, or null when the text is not such a shortcut (plain amounts go through parseAmount).
+export function servingShortcut(text) {
+  const m = /^(.*?)\s*(x|\u00d7|servings?|srv|servs?)$/i.exec(String(text == null ? '' : text).trim());
+  if (!m || !m[1]) return null;
+  const n = parseAmount(m[1]);
+  return n != null && n > 0 ? n : null;
+}
+
 export function roundTo(n, decimals) {
   const f = Math.pow(10, decimals);
   return Math.round((n + Number.EPSILON * Math.sign(n)) * f) / f;
