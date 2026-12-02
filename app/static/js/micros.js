@@ -106,7 +106,7 @@ export function displaySection(display, sources, save, claude) {
     flags.map(([k, label]) => switchRow('disp-' + k, label, display[k] !== false, (on) => save({ [k]: on }))),
     h('p', { class: 'field-cap' }, 'Micro nutrients to show'), chips,
     h('label', { class: 'field', for: 'disp-source' }, h('span', null, 'Default Search Source'), srcSel),
-    h('p', { class: 'sub', id: 'disp-source-help' }, 'Where the search on Add looks first. All Sources by default. Changing Source on Add lasts until the app is reloaded.'),
+    h('p', { class: 'sub', id: 'disp-source-help' }, 'Where the search on Add looks. All Sources by default. With Claude, Add searches All Sources and puts Ask Claude first.'),
     h('label', { class: 'field', for: 'disp-refresh' }, h('span', null, 'Refresh Nutrients'), refSel), refWhy, refHelp,
     h('h3', { class: 'field-cap', id: 'disp-est-head' }, 'Estimated Weights'),
     h('p', { class: 'sub', id: 'disp-est-help' }, ESTIMATE_HELP));

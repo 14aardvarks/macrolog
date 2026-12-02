@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {
   CLAUDE_SPECS, personalBody, personalHints, parsePrice, buildChanges, PERSONAL_CAP_DEFAULT, DEFAULT_MODEL, PRICING_URL, PRICE_SAMPLE,
 } from '../../app/static/js/adminutil.js';
-import { aiFeature, aiFeatureOff, searchSources, startSource, sentence } from '../../app/static/js/util.js';
+import { aiFeature, aiFeatureOff, searchSources, sentence } from '../../app/static/js/util.js';
 
 const AI = { personal_cap: 100, personal_model: '', personal_price_in: null, personal_price_out: null, server_model: 'claude-haiku-5-5', personal_cap_default: 100 };
 const form = (over) => ({ key: '', cap: '100', model: '', priceIn: '', priceOut: '', ...over });
@@ -95,11 +95,4 @@ test('aiFeature and aiFeatureOff', () => {
 test('search sources and the starting source', () => {
   assert.deepEqual(searchSources(null).map((s) => s.value), ['all', 'off', 'fdc', 'ai']);
   assert.deepEqual(searchSources({ features: { lookup: false } }).map((s) => s.value), ['all', 'off', 'fdc']);
-  assert.equal(startSource(null, undefined, null), 'all');
-  assert.equal(startSource(null, 'fdc', null), 'fdc');
-  assert.equal(startSource('off', 'fdc', null), 'off');  // the session choice wins
-  assert.equal(startSource(null, 'ai', { features: { lookup: true } }), 'ai');
-  assert.equal(startSource(null, 'ai', { features: { lookup: false } }), 'all');
-  assert.equal(startSource('ai', 'off', { features: { lookup: false } }), 'all');
-  assert.equal(startSource(null, 'bogus', null), 'all');
 });

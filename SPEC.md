@@ -459,7 +459,7 @@ Screens: Login, Today, Add, Recipes, Picker, Claude fallback, Settings. Bottom n
 - Lookup failure: show "Not Found" with two buttons, "Ask Claude" (only if can_ask_ai) and "Enter Manually". Ask Claude suggests photographing the NUTRITION
   LABEL (optionally with the barcode in the same photo), resizes images client side (max 1280 px, JPEG 0.8), uploads, shows the draft in an editable form
   with any warnings, and only saves via POST /api/foods after the user taps Save and Continue (that tap is the check since v89; no checkbox).
-- Add: a Source select (labelled Source, above the search box: All Sources, Open Food Facts, USDA, Claude; util.js `SEARCH_SOURCES`, `searchSources`, `startSource`; Claude is left out while ai_allow_lookup is off;
+- Add (superseded by Search as You Type, v93: no Source select, no Search button, an Ask Claude row): a Source select (labelled Source, above the search box: All Sources, Open Food Facts, USDA, Claude; util.js `SEARCH_SOURCES`, `searchSources`, `startSource`; Claude is left out while ai_allow_lookup is off;
   it starts at the per user Display setting Default Search Source (All Sources by default), and a change here lasts for the session,
   `searchAction`, `searchHint`) picks where the search box looks and is remembered for the session (state.source). All Sources is the
   Open Food Facts and USDA search and never calls Claude; Open Food Facts or USDA search only that source (local matches included).
@@ -1429,3 +1429,23 @@ GET    /api/photos/{name}  -> image/jpeg, Cache-Control "private, max-age=315360
   row opens Edit Food, and its three dot menu holds Delete Food. Both still act at once with Undo; Refresh All Missing stays.
   saved.js `recipeRow` is gone; `chips`, `renameRecipe`, `deleteRecipe` and `foodUndo` stay for the recipe screens and the food form.
 - Tests: tests/ui/routes.test.mjs, tests/ui/quicklog.test.mjs. Shell cache macrolog-shell-v92.
+
+## Search as You Type, No Source Select (v93, simplification phase 2, logging audit P7 and shell audit P14)
+- Add's top is Scan Barcode (full width, primary), the search box (full width, no Search button), then one row of quiet links:
+  Enter Manually and My Foods (the ingredient finder shows Enter Manually only). The Enter Manually button and the Source select
+  with its note are gone; state.source, `startSource` and the session Source choice are gone.
+- Search as you type: every input waits LIVE_MS (700 ms, util.js). Text shorter than LIVE_MIN (3) characters searches your own foods
+  only (remote 0) and an empty result says `searchHint(source, 'short')` ("Keep typing to search Open Food Facts and USDA."); from 3
+  characters the same request also asks the databases (remote 1, `liveRemote`), never twice for the same text in a row. Enter
+  searches at once. Clearing the box shows the one list again at once. The `searchSeq` guard drops stale answers, and a result list
+  already shown stays until the new one arrives (no Searching... flash).
+- Where it looks is the Default Search Source (Settings, Display) alone: All Sources, Open Food Facts or USDA (ctx.flow.searchSource
+  reads only state.display). Claude as the default searches All Sources and puts the Ask Claude row first.
+- Ask Claude row (.ask-claude, `askClaudeText` 'Ask Claude about "trail mix"', sub "One estimate to check before saving" with the
+  Claude badge): shown when the database search found nothing, or first when Claude is the default source, only while Claude lookup
+  is usable for the user (aiFeature lookup) and the text is at most 200 characters. One tap sends POST /api/ai/lookup with no dialog
+  and shows the estimate row as before (tap it to check and save). The last estimate and its text are kept for the session
+  (state.claude, state.addQuery), so Back from the draft shows it again without a second request. Claude is never asked while typing;
+  Full Claude Use still asks on its own after an empty database search (unchanged).
+- Settings, Display: the Default Search Source hint says where Add looks and that Claude puts Ask Claude first.
+- Tests: tests/ui/search.test.mjs, claudesettings.test.mjs, quicklog.test.mjs. Shell cache macrolog-shell-v93.

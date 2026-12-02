@@ -992,7 +992,8 @@ export function searchSource(v) { return SEARCH_SOURCES.some((s) => s.value === 
 
 export const MAX_AI_TEXT = 200;  // same as ai.MAX_TEXT on the server
 
-// What one search does. remote is true for Enter or the Search button, false while typing.
+// What one search does. remote is true for Enter or a pause after LIVE_MIN characters, false for short text while typing.
+// Add passes all, off or fdc since v93 (Claude is the Ask Claude row), so wait, off, long and claude are no longer reached there.
 // Returns { kind } where kind is tabs (empty box), barcode (typed digits), search (database search, with source),
 // wait (Claude waits for Search), off (Claude is not set up), long (too long for Claude) or claude.
 export function searchAction(source, text, remote, aiEnabled) {
@@ -1015,8 +1016,15 @@ export function searchHint(source, kind) {
   if (kind === 'long') return 'Keep the description to ' + MAX_AI_TEXT + ' characters or fewer.';
   if (kind === 'none') return 'No results.';
   const where = src === 'all' ? 'Open Food Facts and USDA' : sourceLabel(src);
-  return 'Press Search to check ' + where + '.';
+  return 'Keep typing to search ' + where + '.';  // short: only your own foods were searched so far
 }
+
+// Search as you type on Add (v93): the databases are searched from LIVE_MIN characters after a LIVE_MS pause (Enter at once).
+export const LIVE_MIN = 3;
+export const LIVE_MS = 700;
+export const liveRemote = (text) => String(text == null ? '' : text).trim().length >= LIVE_MIN;
+// The one tap row that asks Claude for one estimate of the typed text.
+export const askClaudeText = (text) => 'Ask Claude about "' + String(text == null ? '' : text).trim() + '"';
 
 // Whether a Claude feature can be used: a key is in use and the administrator allows it. st: /api/ai/status, name: label, lookup or recipe.
 export function aiFeature(st, name) {
@@ -1025,15 +1033,9 @@ export function aiFeature(st, name) {
 // Whether the administrator turned a Claude feature off (as opposed to Claude not being set up).
 export function aiFeatureOff(st, name) { return !!(st && st.features && st.features[name] === false); }
 
-// The Source choices on Add. Claude is left out when the administrator turned typed search off.
+// The Default Search Source choices (Settings, Display). Claude is left out when the administrator turned typed search off.
 export function searchSources(st) { return aiFeatureOff(st, 'lookup') ? SEARCH_SOURCES.filter((s) => s.value !== 'ai') : SEARCH_SOURCES; }
 
-// The Source Add starts with: the choice made this visit, else the Default Search Source setting, else All Sources.
-// Claude falls back to All Sources when typed search is turned off.
-export function startSource(session, preferred, st) {
-  const v = searchSource(session != null ? session : preferred);
-  return v === 'ai' && aiFeatureOff(st, 'lookup') ? 'all' : v;
-}
 
 // ---------- micronutrients and display settings ----------
 

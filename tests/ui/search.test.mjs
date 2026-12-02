@@ -42,9 +42,9 @@ test('Claude is asked only on Search, only when set up, and only for short text'
 });
 
 test('hints name the source and are full sentences', () => {
-  assert.equal(searchHint('all', 'press'), 'Press Search to check Open Food Facts and USDA.');
-  assert.equal(searchHint('off', 'press'), 'Press Search to check Open Food Facts.');
-  assert.equal(searchHint('fdc', 'press'), 'Press Search to check USDA.');
+  assert.equal(searchHint('all', 'short'), 'Keep typing to search Open Food Facts and USDA.');
+  assert.equal(searchHint('off', 'short'), 'Keep typing to search Open Food Facts.');
+  assert.equal(searchHint('fdc', 'short'), 'Keep typing to search USDA.');
   assert.equal(searchHint('fdc', 'none'), 'No results.');
   assert.match(searchHint('ai', 'off'), /not set up.*Settings/);
   assert.match(searchHint('ai', 'wait'), /^Press Search to ask Claude/);
@@ -76,4 +76,19 @@ test('api: search passes the source, aiStatus asks for a text estimate, aiLookup
   assert.equal(seen[5].url, '/api/ai/lookup');
   assert.equal(seen[5].init.method, 'POST');
   assert.deepEqual(JSON.parse(seen[5].init.body), { text: 'oatmeal' });
+});
+
+test('Add searches as you type, with no Source select and no Search button (v93)', async () => {
+  const { liveRemote, askClaudeText, LIVE_MIN, LIVE_MS } = await import('../../app/static/js/util.js');
+  const { readFileSync } = await import('node:fs');
+  assert.equal(LIVE_MIN, 3);
+  assert.ok(LIVE_MS >= 500 && LIVE_MS <= 1000);
+  assert.equal(liveRemote('ba'), false);
+  assert.equal(liveRemote(' ban '), true);
+  assert.equal(liveRemote(null), false);
+  assert.equal(askClaudeText(' trail mix '), 'Ask Claude about "trail mix"');
+  const app = readFileSync(new URL('../../app/static/js/app.js', import.meta.url), 'utf8');
+  assert.ok(!app.includes("'Source'") && !app.includes('srcSel') && !app.includes('state.source'));
+  assert.ok(!app.includes("type: 'submit' }, 'Search')"));
+  assert.ok(app.includes('askRow(text)'));
 });

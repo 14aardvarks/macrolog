@@ -4,7 +4,7 @@ import { h, clear, select, field, message, show, cameraIcon, sourceBadge, kcalCu
 import {
   MEALS, MEAL_LABELS, parseDecimal, parseAmount, amountText, servingText, qtyText, amountMemo, setAmountFormat, unitLabel, fmtNum, fmtAmount, groupByMeal, mealGroupsAll, quickLabel, checkedItems, canSaveRecipe, rowAmountText, applyRowPick, draftFits, localDate, progressText, remainingText,
   sentence, matchAmount, linePick, newRecipeDraft, recipeAddRow, recipeSetRow, stepsBack, barWidth, barState, debounce, digitsOnly, guessMeal, pctTotal, latestGuard, sortByMeal, pageOf, PAGE_SIZE, emptyText,
-  entryKey, todayHold, holdFresh, holdTarget, DEFAULT_DISPLAY, searchSource, searchAction, searchHint, aiFeature, aiFeatureOff, searchSources, startSource,
+  entryKey, todayHold, holdFresh, holdTarget, DEFAULT_DISPLAY, searchAction, searchHint, aiFeature, aiFeatureOff, searchSources, LIVE_MS, liveRemote, askClaudeText,
   ownerText, sortRecipes, goalHintText, addListItems, yesterdayMeals, yesterdayTitle, plural, sameMealText, logItemsLabel, MAX_AI_TEXT, CLAUDE_CAP_NOTE, FALLBACK_TEXT, FALLBACK_FAILED,
 } from './util.js';
 import { microSection, displaySection, microTargets } from './micros.js';
@@ -38,8 +38,8 @@ import { tabOf, routeUrl, formatRoute, startRoute } from './routes.js';
 
 const main = document.getElementById('main');
 const nav = document.getElementById('nav');
-const state = { user: null, settings: { start_screen: 'today', default_meal: null, use_last: true, amount_format: 'fraction', full_claude: false }, display: DEFAULT_DISPLAY, cleanup: null, depth: 0, draft: null, recipe: null, source: null, aiSt: null, claude: null, fallback: null,
-  importInput: null, importDraft: null, importBase: 0, proposals: {}, walks: {}, matchFocus: null, hold: null };  // Import Recipe and matching on the recipe screen  // source (null = the Default Search Source setting), aiSt (last /api/ai/status) and claude (last Claude estimate) live for the session only
+const state = { user: null, settings: { start_screen: 'today', default_meal: null, use_last: true, amount_format: 'fraction', full_claude: false }, display: DEFAULT_DISPLAY, cleanup: null, depth: 0, draft: null, recipe: null, addQuery: '', aiSt: null, claude: null, fallback: null,
+  importInput: null, importDraft: null, importBase: 0, proposals: {}, walks: {}, matchFocus: null, hold: null };  // Import Recipe and matching on the recipe screen  // addQuery (the last Add search), aiSt (last /api/ai/status) and claude (last Claude estimate) live for the session only
 const FINDER = ['add', 'picker', 'scan', 'lookup', 'manual', 'ai'];  // screens New Recipe and the recipe screen's Search Another borrow from Add
 
 // The bottom bar button to mark: params.nav when a screen is opened from another tab, the Recipes tab while a recipe
@@ -62,7 +62,6 @@ const ctx = {
     const before = state.display;
     state.display = { ...before, ...patch };
     try { state.display = await api.saveDisplay(patch); } catch (e) { state.display = before; throw e; }
-    if ('search_source' in patch) state.source = null;  // a new default applies to Add at once
     return state.display;
   },
   lookup: (code) => go('lookup', { code }),
@@ -108,9 +107,9 @@ const ctx = {
       if (v !== undefined) { if (v) state.walks[id] = v; else delete state.walks[id]; }
       return state.walks[id] || null;
     },
-    // searchSource is what Search looks in: the Source chosen on Add (else the Default Search Source), as all, off or fdc;
+    // searchSource is what Search looks in: the Default Search Source (no Source select on Add since v93), as all, off or fdc;
     // Claude estimates are not a database source, so ai means all.
-    searchSource() { const s = state.source == null ? state.display.search_source : state.source; return s === 'off' || s === 'fdc' ? s : 'all'; },
+    searchSource() { const s = state.display.search_source; return s === 'off' || s === 'fdc' ? s : 'all'; },
     takeFocus() { const f = state.matchFocus; state.matchFocus = null; return f; },
     // Search Another for one ingredient. The finder runs in ingredient mode (search, Scan Barcode, Enter Manually); picking a food
     // skips the amount screen (autoMatch works the amount out from the recipe line, saves the match and returns to the recipe).
@@ -520,69 +519,54 @@ function addScreen(root, params) {
     type: 'button', role: 'tab', 'data-tab': k, onclick: () => { tab = k; q.value = ''; liveSearch.cancel(); paintTabs(); } }, label))) : null;
   const unselect = () => { if (tabBar) tabBar.querySelectorAll('button').forEach((b) => b.setAttribute('aria-selected', 'false')); };
   let searchSeq = 0;
-  // Where the search box looks: the Default Search Source setting, then whatever is picked here for the session.
-  // Claude is only asked on Search or Enter, never while typing.
-  state.source = startSource(state.source, state.display.search_source, state.aiSt);
-  const srcSel = select(searchSources(state.aiSt), state.source);
-  const srcPick = h('label', { class: 'meal-pick source-pick' }, h('span', null, 'Source'), srcSel);  // the wrapping label names the select
-  const srcNote = h('div', { 'aria-live': 'polite' });
+  // Where the search box looks (v93): the Default Search Source setting, with no Source select and no Search button on Add. The box
+  // searches as you type: your own foods at once, the databases too from LIVE_MIN characters after a LIVE_MS pause, or at once on
+  // Enter. Claude is never asked while typing: the Ask Claude row (one tap) shows when the databases find nothing, and first in
+  // the list when Claude is the default source. Full Claude Use still asks on its own after an empty database search.
+  const claudeFirst = state.display.search_source === 'ai';
+  const dbSource = ctx.flow.searchSource();  // all, off or fdc
   let aiOn = null;  // null until /api/ai/status answers
-  // Fresh status on every visit, so a feature the administrator turned off disappears from the Source choice.
-  const loadAi = () => api.aiStatus().then((st) => { state.aiSt = st; aiOn = aiFeature(st, 'lookup'); applyFeatures(st); }, () => { aiOn = false; });
-  function applyFeatures(st) {
-    if (!aiFeatureOff(st, 'lookup')) return;
-    const opt = srcSel.querySelector('option[value="ai"]');
-    if (opt) opt.remove();
-    if (state.source === 'ai') { state.source = 'all'; srcSel.value = 'all'; }
-  }
-  const paintSource = () => {
-    const ai = state.source === 'ai';
-    q.placeholder = ai ? 'Describe a food for Claude' : 'Search foods';
-    q.setAttribute('aria-label', ai ? 'Describe a food for Claude' : 'Search foods');
-    show(srcNote, ai && aiOn === false && !q.value.trim() ? message(searchHint('ai', 'off')) : null);  // with text the list says it
-  };
-  const paintSearch = () => {
-    paintSource();
-    const text = q.value.trim();
-    if (state.source === 'ai' && state.claude && state.claude.text === text) { showClaude(state.claude); return; }
-    if (text) search(false); else paintTabs();
-  };
-  srcSel.addEventListener('change', async () => {
-    state.source = searchSource(srcSel.value);
-    liveSearch.cancel();
-    if (state.source === 'ai' && aiOn == null) await loadAi();
-    paintSearch();
-  });
+  const loadAi = () => api.aiStatus().then((st) => { state.aiSt = st; aiOn = aiFeature(st, 'lookup'); }, () => { aiOn = false; });
+  let lastRemote = null;  // the text last sent to the databases, so the pause after Enter does not send it again
 
-  // remote false while typing (local only), true for Enter or the Search button.
+  // remote false: own foods only (short text while typing); true: the databases too.
   async function search(remote) {
     const text = q.value.trim();
     const mine = ++searchSeq;
-    if (state.source === 'ai' && aiOn == null) await loadAi();
-    const act = searchAction(state.source, text, remote, aiOn);
-    paintSource();
+    state.addQuery = text;
+    const act = searchAction(dbSource, text, remote, aiOn);
     if (act.kind === 'tabs') { paintTabs(); return; }
-    if (act.kind === 'wait' && state.claude && state.claude.text === text) { showClaude(state.claude); return; }
     unselect();
     if (act.kind === 'barcode') { ctx.lookup(act.code); return; }
-    if (act.kind === 'claude') { askClaude(act.text, mine); return; }
-    if (act.kind !== 'search') { show(listBox, message(searchHint(state.source, act.kind), act.kind === 'long' ? 'error' : undefined)); return; }
+    if (state.claude && state.claude.text === text) { showClaude(state.claude); return; }  // back from the draft: no second request
     const fb = state.fallback;
-    if (remote && fb && fb.text === text && fb.source === act.source) { showClaude(fb, true); return; }  // back from the draft: no second request
-    if (remote) show(listBox, message('Searching...'));
+    if (remote && fb && fb.text === text && fb.source === act.source) { showClaude(fb, true); return; }
+    if (remote) {
+      lastRemote = text;
+      if (!listBox.querySelector('.list')) show(listBox, message('Searching...'));
+    }
+    if (aiOn == null) await loadAi();
     try {
       const r = (await api.search(text, remote, act.source)).results;
       if (mine !== searchSeq) return;
-      const manual = h('button', { class: 'btn', type: 'button', onclick: () => go('manual', {}) }, 'Enter Manually');
-      const empty = message(searchHint(act.source, remote ? 'none' : 'press'));
+      const ask = aiOn && text.length <= MAX_AI_TEXT ? askRow(text) : null;
+      const empty = message(searchHint(act.source, remote ? 'none' : 'short'));  // Enter Manually is the link under the box
       if (!r.length && remote && state.settings.full_claude === true && text.length <= MAX_AI_TEXT) {
-        if (await claudeFallback(text, act.source, mine, h('div', null, empty, manual))) return;
+        if (await claudeFallback(text, act.source, mine, empty)) return;
       }
       // + logs a result at once with the last amount, or the package's own serving for a new food (server side, v90)
-      show(listBox, h('div', null, r.length ? h('ul', { class: 'list' }, r.map((f) => foodRow(foodTitle(f),
-        (f.label_text || unitText(f.serving_amount, f.serving_unit)) + ' - ' + fmtNum(f.kcal, 0) + ' kcal',
-        () => go('picker', { foodId: f.id }), ing ? null : plusButton(f.name, () => logFood(f, null, null, defaultMeal())), f, f.source))) : empty, r.length ? null : manual));
+      const rows = r.map((f) => foodRow(foodTitle(f), (f.label_text || unitText(f.serving_amount, f.serving_unit)) + ' - ' + fmtNum(f.kcal, 0) + ' kcal',
+        () => go('picker', { foodId: f.id }), ing ? null : plusButton(f.name, () => logFood(f, null, null, defaultMeal())), f, f.source));
+      const askNow = ask && (claudeFirst || (remote && !r.length));
+      show(listBox, h('div', null, r.length ? null : empty,
+        r.length || askNow ? h('ul', { class: 'list' }, askNow && claudeFirst ? ask : null, rows, askNow && !claudeFirst ? ask : null) : null));
     } catch (e) { if (mine === searchSeq) show(listBox, message(e.message, 'error')); }
+  }
+
+  // The one tap Ask Claude row: one estimate of the typed text, no dialog (the tap is the choice). Nothing is saved until checked.
+  function askRow(text) {
+    return h('li', { class: 'item ask-claude' }, h('button', { class: 'item-main', type: 'button', onclick: () => askClaude(text, ++searchSeq) },
+      h('span', { class: 'item-title' }, askClaudeText(text)), h('span', { class: 'item-sub' }, 'One estimate to check before saving ', sourceBadge('ai', true))));
   }
 
   // One Claude estimate for the typed description, with no dialog (pressing Search with the Claude source is the choice). Nothing is saved until the draft is checked.
@@ -619,7 +603,7 @@ function addScreen(root, params) {
     return true;
   }
 
-  // fallback: the estimate came from Full Claude Use after a search found nothing, so it says so and keeps Enter Manually.
+  // fallback: the estimate came from Full Claude Use after a search found nothing, so it says so. Enter Manually is the link above.
   function showClaude({ r }, fallback) {
     const d = r.draft;
     const kcal = d.kcal == null ? '' : ' - ' + fmtNum(d.kcal, 0) + ' kcal';
@@ -627,11 +611,16 @@ function addScreen(root, params) {
     unselect();
     show(listBox, h('div', null, h('ul', { class: 'list' }, foodRow(foodTitle({ name: d.name || 'Unnamed food', brand: d.brand }),
       (d.label_text || unitText(d.serving_amount, d.serving_unit)) + kcal, open, null, d, 'ai')),
-    h('p', { class: 'sub' }, fallback ? FALLBACK_TEXT : 'Tap the result to check and save it.'),
-    fallback ? h('button', { class: 'btn', type: 'button', onclick: () => go('manual', {}) }, 'Enter Manually') : null));
+    h('p', { class: 'sub' }, fallback ? FALLBACK_TEXT : 'Tap the result to check and save it.')));
   }
-  const liveSearch = debounce(() => search(false), 400);
-  q.addEventListener('input', liveSearch);
+  // As you type: own foods only while the text is short, the databases too from LIVE_MIN characters (never the same text twice).
+  const liveSearch = debounce(() => {
+    const text = q.value.trim();
+    const remote = liveRemote(text);
+    if (remote && text === lastRemote && listBox.querySelector('.list')) return;
+    search(remote);
+  }, LIVE_MS);
+  q.addEventListener('input', () => { if (!q.value.trim()) { liveSearch.cancel(); search(false); return; } liveSearch(); });
 
   // With an empty search box: Add's one list, or the ingredient finder's chosen tab.
   async function paintTabs() {
@@ -645,22 +634,20 @@ function addScreen(root, params) {
     } catch (e) { show(listBox, message(e.message, 'error')); }
   }
 
-  // Enter Manually and Scan Barcode, Search and Source sit above the lists, in that order, so a long list never pushes them off screen.
+  // Scan Barcode, then the search box, then the quiet links (Enter Manually, My Foods), so a long list never pushes them off screen.
   root.appendChild(h('section', { class: 'screen wide add' },
     ing ? h('div', { class: 'bar' }, h('button', { class: 'btn ghost', type: 'button', onclick: ctx.back }, 'Back')) : null,
     ing ? h('h1', null, matching ? 'Find Ingredient' : 'Add Ingredient') : null,
     matching && matching.label ? h('p', { class: 'sub' }, 'For: ' + matching.label) : null,
     h('div', { class: 'row add-scan' },
-      h('button', { class: 'btn', type: 'button', onclick: () => go('manual', {}) }, 'Enter Manually'),
       h('button', { class: 'btn primary scan-btn', type: 'button', onclick: () => go('scan', { autostart: true }) }, cameraIcon(), 'Scan Barcode')),
-    h('form', { class: 'row add-search', role: 'search', onsubmit: (e) => { e.preventDefault(); liveSearch.cancel(); search(true); } },
-      q, h('button', { class: 'btn', type: 'submit' }, 'Search')),
-    ing ? null : h('div', { class: 'add-links' }, h('button', { class: 'link-btn', type: 'button', onclick: () => go('saved') }, 'My Foods')),
-    srcPick, srcNote,
+    h('form', { class: 'add-search', role: 'search', onsubmit: (e) => { e.preventDefault(); liveSearch.cancel(); search(true); } }, q),
+    h('div', { class: 'add-links' }, h('button', { class: 'link-btn', type: 'button', onclick: () => go('manual', {}) }, 'Enter Manually'),
+      ing ? null : h('button', { class: 'link-btn', type: 'button', onclick: () => go('saved') }, 'My Foods')),
     tabBar, h('div', { class: tabBar ? 'tab-list' : 'one-list' }, listBox)));
-  if (state.source === 'ai' && state.claude) q.value = state.claude.text;  // back from the draft: the estimate is still here, no second request
-  if (matching && params.q && state.source !== 'ai') { q.value = params.q; search(true); loadAi(); }  // the ingredient's name, searched at once
-  else if (state.source === 'ai') loadAi().then(paintSearch); else { paintTabs(); loadAi(); }
+  if (matching && params.q) { q.value = params.q; search(true); }  // the ingredient's name, searched at once
+  else if (state.claude && state.addQuery === state.claude.text) { q.value = state.claude.text; search(false); }  // back from the draft: the estimate stays
+  else { paintTabs(); loadAi(); }
   if (params.focus) root.addEventListener('mounted', () => setTimeout(() => q.focus(), 0));  // after render() moves focus to main
 }
 
