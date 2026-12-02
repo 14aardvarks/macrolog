@@ -975,3 +975,31 @@ def ai_number(v, lo, hi):
         return None
     v = float(v)
     return v if lo <= v <= hi else None
+
+
+# Cooked weight (issue #77). A recipe's automatic cooked weight is the sum of its counted rows in grams, each times a typical
+# cooking change found here: foods that soak up water while cooking gain weight, sauces and liquids that simmer lose some.
+# The first match wins. A name that says the food is already cooked or canned, or a
+# product made from it (rice flour, oat milk), keeps its weight. Small on purpose: everything not listed stays as it is.
+COOKED_FACTORS = (
+    ("sauce", 0.85), ("passata", 0.85), ("broth", 0.85), ("stock", 0.85), ("wine", 0.6),  # first: pasta sauce is a sauce
+    ("rice", 2.8), ("pasta", 2.2), ("spaghetti", 2.2), ("macaroni", 2.2), ("noodle", 2.2), ("couscous", 2.4),
+    ("quinoa", 2.7), ("barley", 3.0), ("bulgur", 2.6), ("lentil", 2.5), ("oat", 2.0),
+    ("bean", 2.5), ("chickpea", 2.5), ("garbanzo", 2.5), ("split pea", 2.5),  # dry only, see COOKED_DRY
+)
+COOKED_DRY = ("bean", "chickpea", "garbanzo", "split pea")  # these gain water only when the name says dry, dried or raw
+COOKED_KEEP = ("cooked", "canned", "boiled", "drained", "prepared", "instant", "flour", "milk", "vinegar", "syrup", "paper",
+               "cake", "cracker", "bread", "bran", "cereal", "sprout", "green bean", "snap bean", "string bean")
+
+
+def cooked_factor(name) -> float:
+    """How much one gram of this ingredient weighs once the recipe is cooked (COOKED_FACTORS), 1.0 when nothing applies."""
+    text = " " + " ".join(re.findall(r"[a-z]+", str(name or "").lower())) + " "
+    if any(" " + k in text for k in COOKED_KEEP):
+        return 1.0
+    for word, factor in COOKED_FACTORS:
+        if " " + word in text:
+            if word in COOKED_DRY and not any(f" {d} " in text for d in ("dry", "dried", "raw")):
+                return 1.0
+            return factor
+    return 1.0

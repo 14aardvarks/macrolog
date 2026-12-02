@@ -62,7 +62,7 @@ def test_change_portion_rescales_every_row(a):
     assert two["kcal"] == pytest.approx(2 * one["kcal"]) and day(a)["totals"]["kcal"] == pytest.approx(round(two["kcal"], 1))
     pct = a.patch(f"/api/entry-groups/{gid}", json={"amount": 25, "unit": "pct"}).json()
     assert (pct["amount"], pct["unit"]) == (25, "pct") and [p["amount"] for p in pct["parts"]] == [0.5, 8]
-    assert a.patch(f"/api/entry-groups/{gid}", json={"amount": 1, "unit": "g"}).status_code == 400  # no yield set
+    assert a.patch(f"/api/entry-groups/{gid}", json={"amount": 1, "unit": "ml"}).status_code == 400  # no volume yield set (grams work from the estimate, issue #77)
     assert a.patch(f"/api/entry-groups/{gid}", json={"amount": 0, "unit": "serving"}).status_code == 400
     assert a.patch(f"/api/entry-groups/{gid}", json={"amount": 500, "unit": "serving"}).status_code == 400
     assert a.patch(f"/api/entry-groups/{gid}", json={}).status_code == 400

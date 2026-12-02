@@ -8,7 +8,7 @@ import { photosOn } from './photo.js';
 import { showPhotoPrompt } from './photoprompt.js';
 import { loggedText, loggedAllText, plusLabel, amountText } from './util.js';
 import { removedText } from './trash.js';
-import { recipeAmountText } from './recipeimport.js';
+import { recipeAmountText, logStart } from './recipeimport.js';
 
 // The + button of a row. run() logs and resolves to the toast; an error shows on the toast too, since the row has no room.
 export function plusButton(name, run) {
@@ -35,12 +35,14 @@ export async function logFood(food, amount, unit, meal, after) {
   return loggedToast(loggedText(food.name, amountText(e.amount, e.unit), e.meal), food.name, () => api.deleteEntry(e.id), after);
 }
 
-// A recipe: one serving of it, like the checklist's default, as one recipe log. Only one toast shows at a time, so the once per
-// recipe photo prompt waits until the Logged toast has closed, and is dropped after Undo.
+// A recipe: where logging it starts, like the checklist (issue #77: the last log of it, else my last grams or one serving's
+// worth in grams, else 1 serving), as one recipe log. Only one toast shows at a time, so the once per recipe photo prompt waits
+// until the Logged toast has closed, and is dropped after Undo.
 export async function logRecipe(rec, meal, after) {
-  const r = await api.logMeal(rec.id, { amount: 1, unit: 'serving', meal: meal || null });
+  const start = logStart(rec);
+  const r = await api.logMeal(rec.id, { amount: start.amount, unit: start.unit, meal: meal || null });
   if (after) await after();
-  const t = loggedToast(loggedText(rec.name, recipeAmountText(1, 'serving'), meal), rec.name, () => api.deleteGroup(r.group.group_id), after);
+  const t = loggedToast(loggedText(rec.name, recipeAmountText(start.amount, start.unit), meal), rec.name, () => api.deleteGroup(r.group.group_id), after);
   if (r.photo_prompt && photosOn()) promptLater(t, rec);
   return t;
 }

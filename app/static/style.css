@@ -465,6 +465,15 @@ textarea { font: inherit; color: inherit; width: 100%; min-height: 160px; paddin
 .yield-row > input { flex: 1 1 6em; min-width: 0; }
 .yield-row > select { flex: 1 1 7em; min-width: 0; }
 .serving-size .row.wrap { align-items: center; gap: 8px; margin: 0 0 8px; }
+/* Cooked Weight (issue #77): the grams box, its unit, the Estimated or You Set It tag and Reset on one line. */
+.cooked-row { flex-wrap: wrap; align-items: center; gap: 8px; }
+.cooked-row > input { flex: 0 1 8em; width: 8em; min-width: 0; }
+.cooked-tag { display: inline-block; padding: 0 8px; border-radius: 99px; border: 1px dashed var(--line); color: var(--text); font-size: .8125rem; line-height: 1.6; }
+.cooked-tag.cooked-set { border-style: solid; }
+.cooked-tag[hidden] { display: none; }
+.weigh-box { margin: 0 0 8px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 10px; }
+.cooked-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0 0 8px; }
+.cooked-line[hidden] { display: none; }
 
 /* update banner */
 .update-banner { position: sticky; top: 0; z-index: 40; display: flex; align-items: center; justify-content: center; gap: 12px; padding: 6px 12px;

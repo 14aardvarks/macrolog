@@ -219,6 +219,7 @@ export function reviewDraft(recipe, extra) {
     }),
     steps: (r.steps || []).filter((x) => typeof x === 'string'),
     sourceUrl: r.source_url || null,
+    cookedG: r.cooked_g > 0 ? r.cooked_g : null,  // Claude's cooked weight estimate (issue #77), sent back untouched
     ...(extra || {}),
   };
 }
@@ -350,6 +351,7 @@ export function reviewBody(draft) {
   if (st.error) return st;
   const body = { name, servings, meals: draft.meals || [], ingredients, steps: st.steps };
   if (draft.sourceUrl) body.source_url = draft.sourceUrl;
+  if (draft.cookedG > 0) body.cooked_g = draft.cookedG;
   return { body };
 }
 
@@ -468,17 +470,6 @@ YIELD_UNITS.forEach(([u, l]) => { YIELD_LABEL[u] = l; });
 // "1200 g", "6 cup", "1 1/2 l" for a yield, or '' when none.
 export function yieldText(y) { return y ? qtyText(y.amount, y.unit) + ' ' + (YIELD_LABEL[y.unit] || y.unit) : ''; }
 
-// The serving size boxes as a PATCH body: { body: { servings, yield } } or { error }. A blank yield clears it.
-export function servingSizeBody(servingsTextIn, amountText, unit) {
-  const s = parseAmount(servingsTextIn);
-  if (s == null || s <= 0 || s > 1000) return { error: 'Servings must be a number above zero.' };
-  if (!String(amountText || '').trim()) return { body: { servings: s, yield: null } };
-  const a = parseAmount(amountText);
-  if (a == null || a <= 0 || a > 1000000) return { error: 'The total yield must be a number above zero, or blank.' };
-  if (!YIELD_LABEL[unit]) return { error: 'Pick a unit for the total yield.' };
-  return { body: { servings: s, yield: { amount: a, unit } } };
-}
-
 // The units a recipe is logged in (meal.portions from the server, or servings and percent for an older reply).
 export function portionUnits(meal) {
   if (meal.portions && meal.portions.length) return meal.portions;
@@ -508,8 +499,61 @@ export function portionNote(meal, amount, unit) {
   if (!p) return '';
   if (unit === 'serving') return logAmountText(amount, p.whole);
   if (unit === 'pct') return amount === 100 ? 'Amounts are for the whole recipe.' : 'Amounts are for ' + fmtAmount(amount) + '% of the recipe.';
+  if (MASS_UNITS.indexOf(unit) >= 0) return 'Amounts are for ' + cookedLine(meal, amount, unit) + '.';
   const label = YIELD_LABEL[unit] || unit;
   return 'Amounts are for ' + qtyText(amount, unit) + ' ' + label + ' of ' + qtyText(p.whole, unit) + ' ' + label + '.';
+}
+
+// ---------- cooked weight (issue #77) ----------
+
+const MASS_UNITS = ['g', 'kg', 'oz', 'lb'];
+
+// meal.cooked from the server: { grams, set (the user typed or weighed it), source (user, claude, table), estimate }.
+// Older replies have none: a weight yield counts as set, else nothing is known.
+export function cookedOf(meal) {
+  if (meal && meal.cooked) return meal.cooked;
+  const y = meal && meal.yield;
+  const k = { g: 1, kg: 1000, oz: 28.3495, lb: 453.592 }[y && y.unit];
+  return k ? { grams: Math.round(y.amount * k * 10) / 10, set: true, source: 'user', estimate: null } : { grams: null, set: false, source: null, estimate: null };
+}
+
+// The tag beside Cooked Weight and under a weight amount: Estimated (Claude's or the ingredient total) or You Set It.
+export const cookedTag = (meal) => { const c = cookedOf(meal); return c.set ? 'You Set It' : c.grams ? 'Estimated' : ''; };
+
+// What the weight math used: "68 g of about 600 g" for an estimate, "68 g of 600 g" once the user set it. '' for other units.
+export function cookedLine(meal, amount, unit) {
+  const p = portionUnits(meal).find((x) => x.unit === unit);
+  if (!p || MASS_UNITS.indexOf(unit) < 0 || !(Number(amount) > 0)) return '';
+  const label = YIELD_LABEL[unit] || unit;
+  return qtyText(Number(amount), unit) + ' ' + label + ' of ' + (cookedOf(meal).set ? '' : 'about ') + qtyText(p.whole, unit) + ' ' + label;
+}
+
+// Where logging a recipe starts: the server's log_start (the last log of it, else grams) while its unit still works, else 1 serving.
+export function logStart(meal) {
+  const s = meal && meal.log_start;
+  return s && s.amount > 0 && portionUnits(meal).some((p) => p.unit === s.unit) ? { amount: s.amount, unit: s.unit } : { amount: 1, unit: 'serving' };
+}
+
+// The Cooked Weight box as a yield for PATCH /api/meals/{id}: { yield } (null clears the user's number, so the estimate is back),
+// { same: true } when the box still shows what it was filled with, or { error }.
+export function cookedYield(text, shown) {
+  const t = String(text == null ? '' : text).trim();
+  if (!t) return { yield: null };
+  if (t === String(shown == null ? '' : shown).trim()) return { same: true };
+  const g = parseAmount(t);
+  if (g == null || !(g > 0) || g > 1000000) return { error: 'The cooked weight must be a number of grams above zero, or blank.' };
+  return { yield: { amount: g, unit: 'g' } };
+}
+
+// Weigh It: the full pot less the empty pot. { grams, empty } or { error }. The empty pot may be 0 (a scale set to zero).
+export function weighResult(fullText, emptyText) {
+  const full = parseAmount(fullText);
+  const empty = String(emptyText == null ? '' : emptyText).trim() ? parseAmount(emptyText) : 0;
+  if (full == null || !(full > 0)) return { error: 'Enter what the full pot weighs in grams.' };
+  if (empty == null || empty < 0) return { error: 'Enter what the empty pot weighs in grams, or 0.' };
+  if (!(full - empty > 0)) return { error: 'The full pot must weigh more than the empty pot.' };
+  if (full - empty > 1000000) return { error: 'That is more than 1000000 g.' };
+  return { grams: Math.round((full - empty) * 10) / 10, empty };
 }
 
 // ---------- a logged recipe on Today (one recipe log) ----------

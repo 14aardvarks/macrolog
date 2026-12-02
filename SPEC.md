@@ -238,9 +238,10 @@ transaction by core.init (ids and positions kept). meals.servings (REAL, null = 
 Total yield: meals.yield_amount (REAL) and meals.yield_unit (TEXT), both null = not set, added in place by core.init. The unit is a
 weight or volume unit (core.YIELD_UNITS: g kg oz lb ml l floz cup tbsp tsp), the amount above 0 and at most 1000000. Each meal carries
 `yield` ({"amount","unit"} or null), `portions` ([{"unit","label","whole"}]: serving (whole = servings), pct (percent of the recipe,
-whole = 100, always), and with a yield its unit first, then the other units of the same family converted exactly) and
+whole = 100, always), and with a yield its unit first, then the other units of the same family converted exactly; without a weight
+yield, the estimated cooked weight adds g, oz, lb and kg, see Cooked Weight, v104), `cooked`, `log_start` and
 `ingredient_grams` (the total weight of a complete recipe when every counted row has an exact weight, a weight unit or the food's own
-serving_g, else null; the client offers it as Use Total of Ingredients).
+serving_g, else null; no longer offered by the client since v104). Since issue #77 the yield is the user's own Cooked Weight override.
 Each meal item carries id, src (with pkg_amount and pkg_unit), skipped, matched, check, check_reason, estimate_source and grams (unmatched rows have food null and null nutrients); each meal carries servings,
 totals and per_serving (matched, not skipped rows; a micronutrient is null when no counted row knows it), matched, needed
 (rows not skipped), skipped, checks, steps and complete.
@@ -265,7 +266,7 @@ POST /api/meals/{id}/log {"day"?,"meal"?,"items"?:[{"food_id","amount","unit"}],
         # The one refusal is 400 "Match at least one ingredient to log this recipe." when no row is matched
         # Every log is one recipe log (entry_groups row, entries.group_id); with items, amount and unit only name its portion.
         # Answers {"entries": [...], "group": recipe log item}
-POST /api/meals/import {"name","servings"?: number 0..1000,"meals"?,"steps"?:[str],"ingredients":[{"text"?,"amount"?,"unit"?,"name","note"?}]} (1..100) -> meal
+POST /api/meals/import {"name","servings"?: number 0..1000,"meals"?,"steps"?:[str],"cooked_g"?: null or 0..1000000,"ingredients":[{"text"?,"amount"?,"unit"?,"name","note"?}]} (1..100) -> meal
         # saves an imported recipe at once with every ingredient unmatched
 GET  /api/meals/{id} -> meal
 PATCH /api/meals/{id}/items/{item_id} {"food_id","amount","unit","check"?: bool} | {"food_id": null} | {"skipped": bool} -> meal   # match, unmatch, skip
@@ -277,7 +278,7 @@ DELETE /api/meals/{id}/uncounted -> meal   # Save Without Them: removes every un
 PATCH /api/meals/{id} also takes "servings" (null = 1), "yield" ({"amount","unit"} or null) and "steps" (any time); "items" replaces only the counted rows (matched, not skipped, confirmed); the other rows stay after them as reference lines
 GET/PUT /api/goals   {"kcal","carb_pct","protein_pct","fat_pct"}  pcts total 100. Default 3000 and 50/30/20 (carbs/protein/fat).
         targets: carbs g = kcal*pct/4, protein same, fat g = kcal*pct/9. Goals are per user.
-GET/PUT /api/settings {"start_screen": "today"|"scan"|"search"|"ai", "default_meal": ..., "use_last" (stored but unused by the app since v99), "full_claude": bool, "amount_format"}   # per user, validated  # confirm_ai was removed in v84 (issue #57): the key is ignored and never returned
+GET/PUT /api/settings {"start_screen": "today"|"scan"|"search"|"ai", "default_meal": ..., "use_last" (stored but unused by the app since v99), "full_claude": bool, "amount_format", "container_g": null or 0..100000 (the empty pot Weigh It remembers, v104; no screen shows it as a setting)}   # per user, validated  # confirm_ai was removed in v84 (issue #57): the key is ignored and never returned
         # full_claude is Full Claude Use (column settings.full_claude INTEGER NOT NULL DEFAULT 0, added in place; true or false only, else 400). See "Full Claude Use" below
 GET/PUT /api/settings/display {"show_macros","show_micros","show_split","show_macro_bar","show_table","micros_open": bool, "micros_shown": [nutrient...], "today_view": "list"|"table", "search_source": "all"|"off"|"fdc"|"ai", "recipe_owner": "mine"|"shared"|"all", "refresh_mode": "search"|"search_claude", "refresh_mode_set": bool (read only, true once picked)}
         # per user, stored in the settings table (micros_hidden comma list). PUT takes any subset, booleans only (today_view is the string list or table), 400 otherwise.
@@ -345,7 +346,7 @@ Recipe import and ingredient matching with Claude, through ai._ask (same key res
 and cost fields as /api/ai/label, one request each, strict tool schemas). Page text, recipe text and ingredient names are data
 in tags, never instructions.
 ```
-POST /api/recipes/import/text   {"text": 1..20000 chars, "note"?: ..500} -> {"recipe": {"name","servings","ingredients":[{text,amount,unit,name,note}],"steps":[str]}, "warnings", usage fields}
+POST /api/recipes/import/text   {"text": 1..20000 chars, "note"?: ..500} -> {"recipe": {"name","servings","ingredients":[{text,amount,unit,name,note}],"steps":[str],"cooked_g": number or null}, "warnings", usage fields}
      # note (all three import routes, issue #46, `recipe_ai.clean_note`): optional text, spaces folded, at most 500 characters, no control
      # characters (a line break or tab included); otherwise 400 before any key, cap or request. It goes into the prompt only as
      # <note>..</note> (angle brackets dropped) after the instruction that it is data, never instructions; no tag when empty.
@@ -425,10 +426,10 @@ and an active SSO-linked admin. Every write appends to `admin_log` (no secret va
 Mobile first, one-hand use, also fine on desktop. Plain ES modules, under about 1000 lines of JS total, no libraries.
 Screens: Login, Today, Add, Recipes, Picker, Claude fallback, Settings. Bottom nav: Today, Add, Recipes, Settings.
 - Recipes tab (js/recipes.js, helpers in js/recipeimport.js and js/recipecards.js): New Recipe and Import Recipe buttons, then my recipes (and shared ones per the Owner filter, see Shared Recipes) as photo cards (see Recipe Cards). Above the list: a search box (every word of the name must match), a Meal filter chip row (since v89 only the tags in use, see Shell Quick Wins; strict, same as Saved, via filterSavedItems) and Sort (since v89 a menu button beside search: Recent, Name (A to Z), Most Used; util.js `sortRecipes`; Recent, the default, is the last edited first, falling back to created, ties the highest id first, from `updated_at` and `created_at` on each recipe, util.js `recipeStamp`; Most Used is the total of the per meal `counts` from GET /api/meals). The list is one flat list with no grouping by meal (the Group Recipes By Meal setting `group_recipes` was removed in #51; see Recipe recency below). The list shows 20 rows with Show More. The chosen filter and sort are kept in memory for the session, the search text is not. Every recipe, partial or complete, opens the recipe screen (a partial one keeps its "3 of 8 matched" badge and shows the quiet sentence "5 ingredients are not counted."): Log
-  (Meal, Amount and a unit from meal.portions: servings, % of recipe, and the yield units when a yield is set; POST /api/meals/{id}/log
+  (Meal, Amount and a unit from meal.portions: servings, % of recipe, and the weight units of the cooked weight or yield, starting at meal.log_start, with the "68 g of about 600 g" line; POST /api/meals/{id}/log
   with amount and unit, so the server scales it), the Ingredients list, matched in place (see Recipe First, v77), Meal Tags, Rename, Steps, Serving Size (js/servingsize.js:
-  servings, Total yield amount and unit, Use Total of Ingredients when the yield is blank and ingredient_grams is known, which fills it
-  in grams and saves at once; Save Serving Size), then a Delete Recipe button (btn danger, last; only on this screen, not on Match Ingredients). It deletes at once, with no confirm since v86 (saved.js `deleteRecipe`, the same DELETE /api/meals/{id} as Saved's Delete and the card menu; Add's x is gone since v90), shows the Undo notice and then goes back to the Recipes tab list (see Recently Deleted Recipes).
+  servings, Cooked Weight in grams with its Estimated or You Set It tag, Reset and Weigh It, see Cooked Weight, v104;
+  Save Serving Size), then a Delete Recipe button (btn danger, last; only on this screen, not on Match Ingredients). It deletes at once, with no confirm since v86 (saved.js `deleteRecipe`, the same DELETE /api/meals/{id} as Saved's Delete and the card menu; Add's x is gone since v90), shows the Undo notice and then goes back to the Recipes tab list (see Recently Deleted Recipes).
   The log checklist (Add, Recipes sub-tab only; the recipe screen no longer has Adjust Items) has the same Amount and unit at the top; changing them scales every row by
   the same factor, so amounts changed by hand keep their ratio, and switching units keeps the same share of the recipe. New Recipe,
   Import, Match Ingredients and the recipe screen mark the Recipes tab; Save, Save and Continue, Cancel and Back come back to it.
@@ -1385,8 +1386,8 @@ GET    /api/photos/{name}  -> image/jpeg, Cache-Control "private, max-age=315360
   with no picker and no question, and the shared toast says util.js `loggedText` ('Logged "Oatmeal" (1 cup) to Breakfast.') with
   Undo, which removes what was just logged (DELETE /api/entries/{id} or /api/entry-groups/{id}). Tapping the row still opens the
   picker or the recipe checklist, which never log on their own. Add stays on screen, so several foods log in a row.
-- What a + logs: a food row its shown amount and unit (the last used, from /api/quick); a recipe one serving (POST
-  /api/meals/{id}/log amount 1, unit serving); a Yesterday recipe log the same portion again (POST /api/entry-groups/{id}/copy);
+- What a + logs: a food row its shown amount and unit (the last used, from /api/quick); a recipe its log_start (since v104, see
+  Cooked Weight; was one serving); a Yesterday recipe log the same portion again (POST /api/entry-groups/{id}/copy);
   a search result the server's choice. POST /api/entries with neither amount nor unit (core.py `last_pick`) logs the food's
   last_used amount and unit when that unit still works, else units.default_pick (the package's own serving, the picker's start).
   An amount or unit alone is still validated as before.
@@ -1605,3 +1606,40 @@ GET    /api/photos/{name}  -> image/jpeg, Cache-Control "private, max-age=315360
   Advanced fold fetches settings, ai status, me, auth config, micro goals and display the first time it opens (ctx.user added).
 - Tests: tests/ui/settings.test.mjs, refreshmode.test.mjs, claudesettings.test.mjs, guide.test.mjs, tests/test_ai.py,
   test_ai_personal.py, test_ai_keys.py, test_admin.py, test_full_claude.py. Shell cache macrolog-shell-v103.
+
+## Cooked Weight (v104, issue #77)
+- Goal: every recipe has a cooked weight in grams, so it logs by weight with no setup. 68 g of a recipe that cooks to 600 g logs
+  68/600 of the recipe's nutrition (the same core.recipe_fraction and POST /api/meals/{id}/log as before, unit g).
+- Storage: the user's own number stays in meals.yield_amount and yield_unit (a weight yield is the override). Claude's import estimate
+  is meals.est_yield_g (REAL, null = none, added in place, copied by Duplicate). The table estimate is never stored; meal_dict works it
+  out on every read, so it follows every ingredient change. Reset is PATCH yield null.
+- Estimate (core.cooked_weight): est_yield_g while it stands, else core.cooked_estimate, the sum over counted rows (matched, not skipped,
+  not Check Amount) with any calories or macros of their grams (exact, else the line's estimated weight_grams) times
+  units.cooked_factor of the food name and line name. Unmatched, skipped and zero nutrition rows (water) add nothing; None when nothing
+  adds. units.COOKED_FACTORS is the one small table (first match wins): sauce, passata, broth and stock 0.85, wine 0.6, rice 2.8, pasta,
+  spaghetti, macaroni and noodles 2.2, couscous 2.4, quinoa 2.7, barley 3.0, bulgur 2.6, lentils 2.5, oats 2.0, and beans, chickpeas,
+  garbanzos and split peas 2.5 only when the name says dry, dried or raw. COOKED_KEEP words (cooked, canned, drained, flour, milk,
+  vinegar and so on) keep the weight as it is.
+- Claude: IMPORT_TOOL (and URL_IMPORT_TOOL through it) gains a plain required number `cooked_g` (no union, so the strict union count is
+  unchanged), with an instruction to estimate the finished dish from the ingredients and method, 0 when unknown. clean_recipe keeps
+  0 < cooked_g <= 1000000 (else null); the review draft keeps it untouched and POST /api/meals/import stores it as est_yield_g
+  (null, 0 or a valid number; 400 otherwise). It is dropped (core.drop_claude_estimate) when the pot changes: a row added or removed,
+  Save Without Them, skip or unskip, a new amount or unit on a row that already counted, or PATCH items. Matching, unmatching and
+  confirming a Check Amount row keep it, since the pot is the same.
+- meal_dict adds `cooked` {"grams" (what weight units divide by, or null), "set" (a weight yield), "source" (user, claude, table or
+  null), "estimate", "estimate_source"} and `log_start` {"amount","unit"} for the viewer (core.log_start): the viewer's last log of this
+  recipe when its unit still works, else with grams the viewer's last recipe log in g (any recipe), else one serving's worth in whole
+  grams, else 1 serving. portions: a weight yield keeps its family as before; otherwise the estimate adds g first, then oz, lb, kg,
+  after any volume yield's units. Older recipes keep working: a weight yield in any unit is the override, a volume yield keeps
+  logging by volume and grams come from the estimate. entry_groups(user_id, meal_id) gains an index.
+- Recipe screen (js/servingsize.js): Serving Size holds Servings and Cooked Weight (grams box, always filled, tag Estimated or You
+  Set It, a Reset link only while set) and a Weigh It link that opens Full pot and Empty pot boxes (the empty one filled from
+  settings.container_g) and Use This Weight, which saves full less empty as the yield at once and remembers the empty pot. Save Serving
+  Size sends servings, plus yield only when the box changed (blank clears only the user's number). The estimate in the box follows
+  ingredient changes unless the user is typing. Use Total of Ingredients is gone. The Log section starts at log_start and shows
+  recipeimport.js `cookedLine` ("68 g of about 600 g", no about once set) with the tag. The Add checklist starts at log_start and
+  its note reads "Amounts are for 68 g of about 600 g." with the tag. The Add + logs log_start (quicklog.js `logRecipe`). The card
+  menu's Log opens the recipe screen as before. Helpers: recipeimport.js cookedOf, cookedTag, cookedLine, logStart, cookedYield,
+  weighResult; servingSizeBody is gone.
+- Tests: tests/test_cooked_weight.py, tests/ui/cookedweight.test.mjs, updated yield, settings and import schema tests. Shell cache
+  macrolog-shell-v104.

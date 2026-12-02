@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  notCounted, notCountedText, unmatchedIds, servingSizeBody, yieldText,
+  notCounted, notCountedText, unmatchedIds, yieldText,
   portionUnits, portionFraction, portionItems, portionNote, portionAmount, photoPick, PHOTOS_TEXT, MAX_PHOTOS,
 } from '../../app/static/js/recipeimport.js';
 import { setAmountFormat } from '../../app/static/js/util.js';
@@ -19,15 +19,6 @@ test('not counted rows and the quiet sentence', () => {
 
 test('unmatchedIds lists rows with no food that are not skipped', () => {
   assert.deepEqual(unmatchedIds([un(1), ok(2), ok(3, { check: true }), { ...un(4), skipped: true }, un(5)]), [1, 5]);
-});
-
-test('servingSizeBody validates servings and the optional yield', () => {
-  assert.deepEqual(servingSizeBody('4', '', 'g'), { body: { servings: 4, yield: null } });
-  assert.deepEqual(servingSizeBody('1 1/2', '1,5', 'l'), { body: { servings: 1.5, yield: { amount: 1.5, unit: 'l' } } });
-  assert.match(servingSizeBody('0', '', 'g').error, /Servings/);
-  assert.match(servingSizeBody('2', 'lots', 'g').error, /yield/);
-  assert.match(servingSizeBody('2', '0', 'g').error, /yield/);
-  assert.match(servingSizeBody('2', '5', 'slice').error, /unit/);
 });
 
 test('yieldText', () => {
@@ -65,7 +56,8 @@ test('portionNote says what the checklist amounts are for', () => {
   assert.equal(portionNote(logMeal(), 1, 'serving'), 'Amounts are for 1 of 4 servings.');
   assert.equal(portionNote(logMeal(), 25, 'pct'), 'Amounts are for 25% of the recipe.');
   assert.equal(portionNote(logMeal(), 100, 'pct'), 'Amounts are for the whole recipe.');
-  assert.equal(portionNote(logMeal(), 250, 'g'), 'Amounts are for 250 g of 1200 g.');
+  assert.equal(portionNote(logMeal({ yield: { amount: 1200, unit: 'g' } }), 250, 'g'), 'Amounts are for 250 g of 1200 g.');
+  assert.equal(portionNote(logMeal({ cooked: { grams: 1200, set: false, source: 'table' } }), 250, 'g'), 'Amounts are for 250 g of about 1200 g.');
   assert.equal(portionNote(logMeal({ servings: 1, portions: null }), 1, 'serving'), '');
 });
 

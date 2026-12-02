@@ -124,7 +124,7 @@ def test_import_upstream_failure_releases_the_reservation(env):
 def test_import_with_no_ingredients_warns(env):
     env["reply"] = reply(recipe_ai.IMPORT_TOOL_NAME, {"name": None, "servings": -2, "ingredients": [], "confidence": ""})
     body = env["c"].post("/api/recipes/import/text", json={"text": "hello"}).json()
-    assert body["recipe"] == {"name": "", "servings": None, "ingredients": [], "steps": []}
+    assert body["recipe"] == {"name": "", "servings": None, "ingredients": [], "steps": [], "cooked_g": None}
     assert "no ingredients" in body["warnings"][0]
 
 

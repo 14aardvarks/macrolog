@@ -6,7 +6,7 @@ import { h, clear, field, message, show, select } from './dom.js';
 import { MEALS, MEAL_LABELS, fmtNum, pageOf, PAGE_SIZE, stepsCheck, amountMemo, SAVED_FILTER_LABELS, filterSavedItems,
   RECIPE_SORTS, RECIPE_SORT_LABELS, sortRecipes, sentence, RECIPE_OWNERS, RECIPE_OWNER_LABELS, recipeOwner, filterRecipeOwner, ownerText,
   ownerEmptyText, sharingInUse, recipeTagFilters } from './util.js';
-import { recipeListSub, notCounted, notCountedText, servingsText, perServingText, tagsText, portionUnits, portionFraction, portionAmount, yieldText } from './recipeimport.js';
+import { recipeListSub, notCounted, notCountedText, servingsText, perServingText, tagsText, portionUnits, portionFraction, portionAmount, yieldText, cookedLine, cookedTag, logStart } from './recipeimport.js';
 import { servingSizeEditor } from './servingsize.js';
 import { ingredientSection } from './ingrows.js';
 import { sourceNode } from './recipeflow.js';
@@ -223,11 +223,26 @@ export async function renderRecipeView(root, params, ctx) {
   const status = h('div', { 'aria-live': 'polite' });
   const mealSel = select([{ value: 'none', label: MEAL_LABELS.none }, ...MEALS.map((m) => ({ value: m, label: MEAL_LABELS[m] }))],
     ctx.defaultMeal(), { 'aria-label': 'Meal' });
-  const amount = field('Amount', { inputmode: 'decimal', autocomplete: 'off', value: '1' });
-  const memo = amountMemo(1, 'serving');
+  // Logging starts where the server says (issue #77): the last log of this recipe, else grams, else 1 serving.
+  const start = logStart(meal);
+  const memo = amountMemo(start.amount, start.unit);
+  const amount = field('Amount', { inputmode: 'decimal', autocomplete: 'off', value: memo.shown() });
   let units = portionUnits(meal);
-  const unitSel = select(units.map((u) => ({ value: u.unit, label: u.label })), 'serving', { 'aria-label': 'Amount unit' });
-  let lastUnit = 'serving';
+  const unitSel = select(units.map((u) => ({ value: u.unit, label: u.label })), start.unit, { 'aria-label': 'Amount unit' });
+  let lastUnit = start.unit;
+  // "68 g of about 600 g" with the Estimated or You Set It tag: what logging by weight divides by.
+  const gramsText = h('span', { class: 'sub' });
+  const gramsTag = h('span', { class: 'cooked-tag' });
+  const gramsLine = h('p', { class: 'cooked-line', 'aria-live': 'polite' }, gramsText, gramsTag);
+  function paintGrams() {
+    const v = memo.value(amount.input.value);
+    const text = cookedLine(meal, v, unitSel.value);
+    gramsText.textContent = text;
+    gramsTag.textContent = cookedTag(meal);
+    gramsTag.classList.toggle('cooked-set', !!(meal.cooked && meal.cooked.set));
+    gramsLine.hidden = !text;
+  }
+  amount.input.addEventListener('input', paintGrams);
   const subText = () => servingsText(meal) + (meal.yield ? ', ' + yieldText(meal.yield) + ' in all' : '') + ' · ' + tagsText(meal.meals);
   const sub = h('p', { class: 'sub' }, subText());
   const perText = () => 'Per serving: ' + perServingText(meal, (v) => fmtNum(v, 0)) + '.' + (meal.complete ? '' : ' ' + sentence('Only matched ingredients count'));
@@ -235,23 +250,27 @@ export async function renderRecipeView(root, params, ctx) {
   const uncounted = h('p', { class: 'sub not-counted' });
   const paintUncounted = () => { uncounted.textContent = notCounted(meal) ? notCountedText(notCounted(meal)) : ''; uncounted.hidden = !notCounted(meal); };
   paintUncounted();
+  let size = null;  // the Serving Size editor, made below once the ingredients are
   // After Save Serving Size: new servings or yield change the units and the per serving line, without a repaint.
   function sizeSaved(m) {
     Object.assign(meal, m);
     units = portionUnits(meal);
-    if (!units.some((u) => u.unit === unitSel.value)) { unitSel.value = 'serving'; amount.input.value = memo.set(1, 'serving'); }
-    const keep = unitSel.value;
+    const keep = units.some((u) => u.unit === unitSel.value) ? unitSel.value : 'serving';
+    if (keep !== unitSel.value) amount.input.value = memo.set(1, 'serving');
     clear(unitSel);
     units.forEach((u) => unitSel.appendChild(h('option', { value: u.unit, selected: u.unit === keep }, u.label)));
     unitSel.value = keep;
     lastUnit = keep;
     sub.textContent = subText();
     per.textContent = perText();
+    paintGrams();
+    if (size && m !== size.meal) size.update(meal);  // the estimate in Cooked Weight follows the ingredients
   }
   unitSel.addEventListener('change', () => {  // keep the same share of the recipe in the new unit when the amount reads
     const from = portionFraction(meal, memo.read(amount.input.value), lastUnit);
     if (!from.error) amount.input.value = memo.set(portionAmount(meal, from.fraction, unitSel.value), unitSel.value);
     lastUnit = unitSel.value;
+    paintGrams();
   });
   const chosenMeal = () => (mealSel.value === 'none' ? null : mealSel.value);
   const logBtn = h('button', { class: 'btn primary', type: 'button', onclick: async () => {
@@ -284,6 +303,9 @@ export async function renderRecipeView(root, params, ctx) {
   // Each match, skip or removal changes the totals: the per serving line, the not counted note and the portions follow at once.
   const focusRow = ctx.flow.takeFocus();
   const ings = ingredientSection(meal, ctx, { st, edit, onMeal: (m) => { sizeSaved(m); paintUncounted(); } });
+  // Serving Size with Cooked Weight (issue #77); built here so ingredient changes can refresh its estimate.
+  size = edit ? servingSizeEditor(meal, { onSaved: (m) => { size.meal = m; sizeSaved(m); } }) : null;
+  paintGrams();
   const owned = ownerText(meal);
   const tagStatus = h('div', { 'aria-live': 'polite' });
   const renameBox = h('div');
@@ -296,6 +318,7 @@ export async function renderRecipeView(root, params, ctx) {
     h('h2', { id: 'log-head' }, 'Log'),
     h('label', { class: 'field' }, h('span', null, 'Meal'), mealSel),
     h('div', { class: 'grid2 recipe-log' }, amount, h('label', { class: 'field' }, h('span', null, 'Of the recipe'), unitSel)),
+    gramsLine,
     uncounted,
     status,
     h('div', { class: 'row wrap' }, logBtn),
@@ -342,7 +365,7 @@ export async function renderRecipeView(root, params, ctx) {
     h('h2', null, 'Steps'),
     stepsSection(meal),
     h('h2', null, 'Serving Size'),
-    servingSizeEditor(meal, { onSaved: sizeSaved }).el,
+    size.el,
     h('h2', null, 'Duplicate'),
     h('p', { class: 'sub' }, sentence('Duplicate makes a private copy of this recipe')),
     dupStatus, h('div', { class: 'row wrap' }, dupBtn),

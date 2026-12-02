@@ -163,7 +163,8 @@ def init(c: sqlite3.Connection) -> None:
     if "steps" not in {r[1] for r in c.execute("PRAGMA table_info(meals)")}:  # databases made before recipe steps (JSON list, null = none)
         c.execute("ALTER TABLE meals ADD COLUMN steps TEXT")
     meal_cols = {r[1] for r in c.execute("PRAGMA table_info(meals)")}
-    for col, kind in (("yield_amount", "REAL"), ("yield_unit", "TEXT")):  # databases made before the total yield (null = not set)
+    for col, kind in (("yield_amount", "REAL"), ("yield_unit", "TEXT"),  # databases made before the total yield (null = not set)
+                      ("est_yield_g", "REAL")):  # and before Claude's cooked weight estimate (issue #77, null = none)
         if col not in meal_cols:
             c.execute(f"ALTER TABLE meals ADD COLUMN {col} {kind}")
     migrate_meal_items(c)
@@ -176,6 +177,7 @@ def init(c: sqlite3.Connection) -> None:
         if col not in item_cols:
             c.execute(f"ALTER TABLE meal_items ADD COLUMN {col} {kind}")
     c.execute("CREATE INDEX IF NOT EXISTS meal_items_meal ON meal_items(meal_id, position)")
+    c.execute("CREATE INDEX IF NOT EXISTS entry_groups_meal ON entry_groups(user_id, meal_id)")  # the last log of a recipe (issue #77)
     if "shared" not in {r[1] for r in c.execute("PRAGMA table_info(meals)")}:  # databases made before shared recipes: all stay private
         c.execute("ALTER TABLE meals ADD COLUMN shared INTEGER NOT NULL DEFAULT 0")
     if "deleted_at" not in {r[1] for r in c.execute("PRAGMA table_info(meals)")}:  # databases made before Recently Deleted: none deleted
@@ -197,6 +199,8 @@ def init(c: sqlite3.Connection) -> None:
     cols = {r[1] for r in c.execute("PRAGMA table_info(settings)")}
     if "confirm_ai" not in cols:  # databases made before the Claude cost notice
         c.execute("ALTER TABLE settings ADD COLUMN confirm_ai INTEGER NOT NULL DEFAULT 1")
+    if "container_g" not in cols:  # databases made before Weigh It remembered the empty pot (issue #77, null = none)
+        c.execute("ALTER TABLE settings ADD COLUMN container_g REAL")
     if "amount_format" not in cols:  # databases made before fractions or decimals
         c.execute("ALTER TABLE settings ADD COLUMN amount_format TEXT NOT NULL DEFAULT 'fraction'")
     if "full_claude" not in cols:  # databases made before Full Claude Use (off by default)
@@ -1189,13 +1193,16 @@ AMOUNT_FORMATS = ("fraction", "decimal")
 
 
 def read_settings(c, uid: int) -> dict:
-    row = c.execute("SELECT start_screen, default_meal, use_last, amount_format, full_claude FROM settings WHERE user_id=?",
+    row = c.execute("SELECT start_screen, default_meal, use_last, amount_format, full_claude, container_g FROM settings WHERE user_id=?",
                     (uid,)).fetchone()
     if not row:
         return {"start_screen": "today", "default_meal": None, "use_last": True, "amount_format": "fraction",
-                "full_claude": False}
+                "full_claude": False, "container_g": None}
     return {"start_screen": row["start_screen"], "default_meal": row["default_meal"], "use_last": bool(row["use_last"]),
-            "amount_format": row["amount_format"], "full_claude": bool(row["full_claude"])}
+            "amount_format": row["amount_format"], "full_claude": bool(row["full_claude"]), "container_g": row["container_g"]}
+
+
+CONTAINER_MAX = 100_000  # grams; the empty pot Weigh It remembers (issue #77), not a setting on any screen
 
 
 def full_claude_on(uid: int) -> bool:
@@ -1225,12 +1232,21 @@ def put_settings(user: CurrentUser, body: dict = Body(...)):
                 s[key] = body[key]
         if "amount_format" in body:
             s["amount_format"] = pick(body["amount_format"], AMOUNT_FORMATS, "amount_format")
+        if "container_g" in body:  # null forgets it; 0 is a valid empty weight (a tared scale)
+            g = body["container_g"]
+            if g is not None:
+                g = number(g, "container_g")
+                if g > CONTAINER_MAX:
+                    raise bad(f"container_g must be {CONTAINER_MAX} or less")
+            s["container_g"] = g
         c.execute("INSERT INTO settings(user_id,start_screen,default_meal,use_last,amount_format,full_claude) VALUES(?,?,?,?,?,?) "
                   "ON CONFLICT(user_id) DO UPDATE SET start_screen=excluded.start_screen, "
                   "default_meal=excluded.default_meal, use_last=excluded.use_last, "
                   "amount_format=excluded.amount_format, full_claude=excluded.full_claude",
                   (user["id"], s["start_screen"], s["default_meal"], int(s["use_last"]), s["amount_format"],
                    int(s["full_claude"])))
+        if "container_g" in body:
+            c.execute("UPDATE settings SET container_g=? WHERE user_id=?", (s["container_g"], user["id"]))
         return s
 
 
@@ -1676,17 +1692,72 @@ def recipe_yield(v) -> dict | None:
     return {"amount": amount, "unit": unit}
 
 
-def portions(servings: float, yld: dict | None) -> list[dict]:
+def portions(servings: float, yld: dict | None, est_g: float | None = None) -> list[dict]:
     """Units a recipe can be logged in, each with whole = how many of it make the whole recipe: servings, percent of the
-    recipe (always), and with a yield its unit first, then the other units of the same family (weight or volume)."""
+    recipe (always), and with a yield its unit first, then the other units of the same family (weight or volume). Without a
+    weight yield, the estimated cooked weight (issue #77) adds the weight units, g first, so grams always work."""
     out = [{"unit": units.SERVING, "label": "servings", "whole": servings},
            {"unit": RECIPE_PCT, "label": "% of recipe", "whole": 100.0}]
-    if yld:
-        fam = units.MASS if yld["unit"] in units.MASS else units.VOLUME
-        base = yld["amount"] * fam[yld["unit"]]
-        for u in [yld["unit"], *[u for u in units.ORDER if u in fam and u != yld["unit"]]]:
+
+    def family(unit: str, amount: float) -> None:
+        fam = units.MASS if unit in units.MASS else units.VOLUME
+        base = amount * fam[unit]
+        for u in [unit, *[u for u in units.ORDER if u in fam and u != unit]]:
             out.append({"unit": u, "label": units.LABELS.get(u, u), "whole": round(base / fam[u], 6)})
+    if yld:
+        family(yld["unit"], yld["amount"])
+    if est_g and not (yld and yld["unit"] in units.MASS):
+        family("g", est_g)
     return out
+
+
+def cooked_estimate(items: list) -> float | None:
+    """The automatic cooked weight in grams (issue #77): every counted row with nutrition and a known weight (exact, or the
+    line's estimated grams) times units.cooked_factor of its food and line name. Unmatched, skipped, Check Amount and zero
+    nutrition rows (water) add nothing. None when nothing adds up."""
+    total = 0.0
+    for i in items:
+        if not i["matched"] or i["skipped"] or not any((i.get(k) or 0) > 0 for k in MACROS):
+            continue
+        g = exact_grams(i)
+        g = i.get("weight_grams") if g is None else g
+        if g:
+            total += g * units.cooked_factor(i["food"]["name"] + " " + ((i["src"] or {}).get("name") or ""))
+    return r1(total) if total > 0 else None
+
+
+def cooked_weight(row, items: list, yld: dict | None) -> dict:
+    """Cooked Weight (issue #77): {"grams" (what logging by weight divides by, or null), "set" (the user typed or weighed it:
+    a weight yield), "source" (user, claude or table, or null), "estimate", "estimate_source"}. The estimate is Claude's
+    import estimate (meals.est_yield_g) while it stands, else the table estimate, worked out again on every read."""
+    claude = row["est_yield_g"] if "est_yield_g" in row.keys() else None
+    table = None if claude else cooked_estimate(items)
+    est, src = (claude, "claude") if claude else (table, "table" if table else None)
+    if yld and yld["unit"] in units.MASS:
+        return {"grams": r1(yld["amount"] * units.MASS[yld["unit"]]), "set": True, "source": "user", "estimate": est, "estimate_source": src}
+    return {"grams": est, "set": False, "source": src, "estimate": est, "estimate_source": src}
+
+
+def log_start(c, uid: int, meal_id: int, ports: list) -> dict:
+    """Where logging this recipe starts (issue #77): my last log of it when its unit still works, else grams (my last recipe log
+    in grams, else one serving's worth), else one serving. The Add +, the recipe screen and the checklist all start here."""
+    whole = {p["unit"]: p["whole"] for p in ports}
+    fits = lambda a, u: u in whole and a and a > 0 and a / whole[u] <= MAX_WHOLE_RECIPES
+    last = c.execute("SELECT amount, unit FROM entry_groups WHERE user_id=? AND meal_id=? ORDER BY id DESC LIMIT 1", (uid, meal_id)).fetchone()
+    if last and fits(last["amount"], last["unit"]):
+        return {"amount": last["amount"], "unit": last["unit"]}
+    if "g" in whole:
+        g = c.execute("SELECT amount FROM entry_groups WHERE user_id=? AND unit='g' ORDER BY id DESC LIMIT 1", (uid,)).fetchone()
+        if g and fits(g["amount"], "g"):
+            return {"amount": g["amount"], "unit": "g"}
+        return {"amount": max(1.0, float(round(whole["g"] / whole[units.SERVING]))), "unit": "g"}
+    return {"amount": 1.0, "unit": units.SERVING}
+
+
+def drop_claude_estimate(c, meal_id: int) -> None:
+    """The ingredients changed (a row added, removed, skipped or its amount edited): Claude's import estimate no longer
+    describes the pot, so the table estimate takes over and follows every later change."""
+    c.execute("UPDATE meals SET est_yield_g=NULL WHERE id=?", (meal_id,))
 
 
 def recipe_fraction(meal: dict, amount, unit) -> float:
@@ -1737,13 +1808,16 @@ def meal_dict(c, row, user: dict | None = None) -> dict:
     matched = sum(1 for i in needed if i["matched"])
     complete = bool(needed) and matched == len(needed)
     yld = row_yield(row)
+    cooked = cooked_weight(row, items, yld)
+    ports = portions(servings, yld, None if cooked["set"] else cooked["estimate"])
     counted_est = any(i["kcal_estimated"] for i in items if i["matched"] and not i["skipped"])
     return {"id": row["id"], "name": row["name"], "meal": tags[0] if tags else None, "kcal_estimated": counted_est, "meals": tags, "counts": counts,
             "items": items, "kcal": r1(totals["kcal"]), "servings": servings, "totals": totals,
             "per_serving": {k: None if v is None else r2(v / servings) for k, v in totals.items()},
             "matched": matched, "needed": len(needed), "skipped": len(items) - len(needed),
             "checks": sum(1 for i in needed if i["check"]), "steps": read_steps(row["steps"]),
-            "complete": complete, "yield": yld, "portions": portions(servings, yld),
+            "complete": complete, "yield": yld, "portions": ports, "cooked": cooked,
+            "log_start": log_start(c, viewer, row["id"], ports),
             "ingredient_grams": ingredient_grams(items, complete),
             "shared": bool(row["shared"]), "match_prompt_dismissed": bool(row["match_prompt_dismissed"]) if "match_prompt_dismissed" in row.keys() else False,
             "source_url": row["source_url"] if "source_url" in row.keys() else None,
@@ -1961,6 +2035,7 @@ def patch_meal(meal_id: int, user: CurrentUser, body: dict = Body(...)):
             c.execute("UPDATE meal_items SET position=position+? WHERE meal_id=?", (len(items), meal_id))
             c.executemany("INSERT INTO meal_items(meal_id,food_id,amount,unit,position) VALUES(?,?,?,?,?)",
                           [(meal_id, f["id"], a, u, i) for i, (f, a, u) in enumerate(items)])
+            drop_claude_estimate(c, meal_id)
         if {"name", "meals", "items", "servings", "steps", "yield", "photo_url"} & body.keys():  # a real edit; sharing and the prompt flags are not
             touch_meal(c, meal_id)
         # read back by id: an admin who just made someone else's recipe private still gets the answer to this request
@@ -2060,9 +2135,9 @@ def duplicate_meal(meal_id: int, user: CurrentUser, body: dict | None = Body(Non
     with db.conn() as c:
         row = visible_meal(c, user["id"], meal_id)
         name = meal_name(body) if "name" in body else (row["name"] + " (Copy)")[:200]
-        cur = c.execute("INSERT INTO meals(user_id, name, meal, servings, steps, yield_amount, yield_unit, shared, source_url, photo_url) "
-                        "VALUES(?,?,?,?,?,?,?,0,?,?)", (user["id"], name, row["meal"], row["servings"], row["steps"], row["yield_amount"],
-                                                         row["yield_unit"], row["source_url"], row["photo_url"]))  # the photo prompt flag is not copied: a copy may ask once
+        cur = c.execute("INSERT INTO meals(user_id, name, meal, servings, steps, yield_amount, yield_unit, est_yield_g, shared, source_url, photo_url) "
+                        "VALUES(?,?,?,?,?,?,?,?,0,?,?)", (user["id"], name, row["meal"], row["servings"], row["steps"], row["yield_amount"],
+                                                           row["yield_unit"], row["est_yield_g"], row["source_url"], row["photo_url"]))  # the photo prompt flag is not copied: a copy may ask once
         new = cur.lastrowid
         if row["photo"]:  # the copy gets its own file, so removing either photo never touches the other
             from . import photos
@@ -2223,6 +2298,17 @@ def import_row(raw) -> tuple:
     return text, amount, unit, name, note, *(pkg or (None, None)), *(was or (None, None)), est
 
 
+def cooked_import(v) -> float | None:
+    """Claude's estimate of the whole cooked recipe in grams, sent by the import review (issue #77): null, 0 (Claude could not
+    tell) or a number up to YIELD_MAX. Stored as meals.est_yield_g, never as the user's own cooked weight."""
+    if v is None:
+        return None
+    g = number(v, "cooked_g")
+    if g > YIELD_MAX:
+        raise bad(f"cooked_g must be {YIELD_MAX} or less")
+    return r1(g) if g > 0 else None
+
+
 @router.post("/meals/import")
 def import_meal(user: CurrentUser, body: dict = Body(...)):
     """Save an imported recipe at once with every ingredient unmatched. Matching happens afterwards, row by row."""
@@ -2238,6 +2324,7 @@ def import_meal(user: CurrentUser, body: dict = Body(...)):
         raise bad(f"A recipe can have at most {MAX_IMPORT_ROWS} ingredients")
     steps = clean_steps(body.get("steps"))
     source_url = None if body.get("source_url") in (None, "") else clean_source_url(body["source_url"])
+    cooked_g = cooked_import(body.get("cooked_g"))
     rows = []
     for i, it in enumerate(raw, 1):
         try:
@@ -2245,8 +2332,8 @@ def import_meal(user: CurrentUser, body: dict = Body(...)):
         except HTTPException as e:
             raise HTTPException(400, f"ingredient {i}: {e.detail}")
     with db.conn() as c:
-        cur = c.execute("INSERT INTO meals(user_id, name, meal, servings, steps, source_url) VALUES(?,?,?,?,?,?)",
-                        (user["id"], name, tags[0] if tags else None, servings, steps_json(steps), source_url))
+        cur = c.execute("INSERT INTO meals(user_id, name, meal, servings, steps, source_url, est_yield_g) VALUES(?,?,?,?,?,?,?)",
+                        (user["id"], name, tags[0] if tags else None, servings, steps_json(steps), source_url, cooked_g))
         c.executemany("INSERT INTO recipe_tags(meal_id, meal) VALUES(?,?)", [(cur.lastrowid, m) for m in tags])
         c.executemany("INSERT INTO meal_items(meal_id, position, src_text, src_amount, src_unit, src_name, src_note, item_pkg_amount, item_pkg_unit, "
                       "item_was_amount, item_was_unit, item_est) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -2322,7 +2409,9 @@ def remember_weight(c, uid: int, item_id: int, food: dict, amount: float, unit: 
 
 def apply_item(c, item_id: int, body: dict, uid: int | None = None) -> None:
     """Match ({food_id, amount, unit, check?}), unmatch ({food_id: null}) and or skip ({skipped}) one checked row.
-    A match clears skipped unless skipped is sent too; skipped is applied last."""
+    A match clears skipped unless skipped is sent too; skipped is applied last. A change to what is in the pot (skip, unskip, or
+    a new amount on a row that already counted) drops Claude's cooked weight estimate; matching or unmatching does not."""
+    before = c.execute("SELECT meal_id, food_id, amount, unit, skipped, needs_check FROM meal_items WHERE id=?", (item_id,)).fetchone()
     if "food_id" in body and body["food_id"] is None:
         row = c.execute("SELECT mi.src_text, mi.src_name, mi.amount, mi.unit, f.name FROM meal_items mi LEFT JOIN foods f ON f.id=mi.food_id "
                         "WHERE mi.id=?", (item_id,)).fetchone()
@@ -2347,6 +2436,11 @@ def apply_item(c, item_id: int, body: dict, uid: int | None = None) -> None:
             c.execute("UPDATE meal_items SET item_est=NULL WHERE id=?", (item_id,))  # typed grams replace the import estimate
     if "skipped" in body:
         c.execute("UPDATE meal_items SET skipped=? WHERE id=?", (int(body["skipped"]), item_id))
+    after = c.execute("SELECT food_id, amount, unit, skipped, needs_check FROM meal_items WHERE id=?", (item_id,)).fetchone()
+    counted = lambda r: r["food_id"] is not None and not r["needs_check"]
+    if before and after and (bool(before["skipped"]) != bool(after["skipped"]) or (
+            counted(before) and counted(after) and (before["amount"], before["unit"]) != (after["amount"], after["unit"]))):
+        drop_claude_estimate(c, before["meal_id"])
 
 
 @router.patch("/meals/{meal_id}/items/{item_id}")
@@ -2431,8 +2525,9 @@ def add_meal_item(meal_id: int, user: CurrentUser, body: dict = Body(...)):
                         (meal_id, food_id, amount, unit, len(ids), *src, int(body.get("skipped") is True), int(body.get("check") is True)))
         ids.insert(len(ids) if pos is None else min(pos, len(ids)), cur.lastrowid)
         c.executemany("UPDATE meal_items SET position=? WHERE id=?", [(i, x) for i, x in enumerate(ids)])
+        drop_claude_estimate(c, meal_id)
         touch_meal(c, meal_id)
-        return {**meal_dict(c, row, user), "added": cur.lastrowid}
+        return {**meal_dict(c, writable_meal(c, user, meal_id), user), "added": cur.lastrowid}
 
 
 @router.delete("/meals/{meal_id}/items/{item_id}")
@@ -2444,8 +2539,9 @@ def delete_meal_item(meal_id: int, item_id: int, user: CurrentUser):
         if c.execute("SELECT COUNT(*) FROM meal_items WHERE meal_id=?", (meal_id,)).fetchone()[0] <= 1:
             raise HTTPException(409, "A recipe needs at least one ingredient. Delete the recipe instead.")
         c.execute("DELETE FROM meal_items WHERE id=?", (item_id,))
+        drop_claude_estimate(c, meal_id)
         touch_meal(c, meal_id)
-        return meal_dict(c, row, user)
+        return meal_dict(c, writable_meal(c, user, meal_id), user)
 
 
 @router.delete("/meals/{meal_id}/uncounted")
@@ -2457,8 +2553,9 @@ def delete_uncounted_items(meal_id: int, user: CurrentUser):
         if not c.execute("SELECT 1 FROM meal_items WHERE meal_id=? AND food_id IS NOT NULL AND skipped=0 AND needs_check=0", (meal_id,)).fetchone():
             raise bad("A recipe needs at least one ingredient. Match one, or keep the others to finish later.")
         c.execute("DELETE FROM meal_items WHERE meal_id=? AND NOT (food_id IS NOT NULL AND skipped=0 AND needs_check=0)", (meal_id,))
+        drop_claude_estimate(c, meal_id)
         touch_meal(c, meal_id)
-        return meal_dict(c, row, user)
+        return meal_dict(c, writable_meal(c, user, meal_id), user)
 
 
 def photo_prompt_due(c, row, mine: bool) -> bool:

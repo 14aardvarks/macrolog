@@ -14,10 +14,12 @@ def made(client):
     return client.patch(f"/api/meals/{m['id']}", json={"servings": 2}).json()
 
 
-def test_new_recipes_have_no_yield_and_two_portion_units(a):
+def test_new_recipes_have_no_yield_and_log_by_estimated_grams(a):
     m = made(a)
     assert m["yield"] is None
-    assert [(p["unit"], p["whole"]) for p in m["portions"]] == [("serving", 2), ("pct", 100)]
+    # no yield: the estimated cooked weight (issue #77, 68 g + 32 g) adds the weight units, g first
+    assert [(p["unit"], round(p["whole"], 3)) for p in m["portions"]] == [("serving", 2), ("pct", 100), ("g", 100), ("oz", 3.527), ("lb", 0.22), ("kg", 0.1)]
+    assert m["cooked"] == {"grams": 100.0, "set": False, "source": "table", "estimate": 100.0, "estimate_source": "table"}
     assert m["ingredient_grams"] == 100.0  # 68 g of bread + 32 g of peanut butter, every weight exact
 
 
@@ -30,7 +32,9 @@ def test_set_and_clear_yield(a, b):
     assert list(units)[:3] == ["serving", "pct", "kg"] and units["g"] == 1200 and set(units) == {"serving", "pct", "kg", "g", "oz", "lb"}
     assert units["oz"] == pytest.approx(1200 / 28.3495, rel=1e-6)
     r = a.patch(url, json={"yield": {"amount": 6, "unit": "cups"}}).json()
-    assert r["yield"] == {"amount": 6, "unit": "cup"} and "ml" in {p["unit"] for p in r["portions"]} and "g" not in {p["unit"] for p in r["portions"]}
+    assert r["yield"] == {"amount": 6, "unit": "cup"} and "ml" in {p["unit"] for p in r["portions"]}
+    # an older volume yield keeps its units; grams come from the estimate (issue #77)
+    assert {p["unit"]: p["whole"] for p in r["portions"]}["g"] == 100 and r["cooked"]["set"] is False
     assert a.patch(url, json={"yield": None}).json()["yield"] is None
     assert b.patch(url, json={"yield": {"amount": 1, "unit": "g"}}).status_code == 404
 

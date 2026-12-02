@@ -25,7 +25,7 @@ import { renderRecipe } from './recipe.js';
 import { renderRecipes, renderRecipeView } from './recipes.js';
 import { renderCooking } from './cooking.js';
 import { renderImport, renderReview } from './recipeflow.js';
-import { recipeSubText, notCounted, notCountedText, portionUnits, portionFraction, portionItems, portionNote, portionAmount,
+import { recipeSubText, notCounted, notCountedText, portionUnits, portionFraction, portionItems, portionNote, portionAmount, logStart, cookedTag,
   isRecipeLog, recipeAmountText, saveRecipeRows, tickedIds } from './recipeimport.js';
 import { removedText, backText } from './trash.js';
 import { renderRecipeLog } from './recipelog.js';
@@ -703,7 +703,7 @@ function quickRow(it, meal, plus, fav) {
     it.food, it.food.source);
 }
 
-// A recipe row: the row opens the checklist, the + logs one serving at once (v90). Delete lives on the recipe screen and the
+// A recipe row: the row opens the checklist, the + logs at once (v90) where logging starts (issue #77: the last log, else grams). Delete lives on the recipe screen and the
 // card menu, not on a logging screen.
 const recipeRow = (m, meal) => foodRow(m.name, [recipeSubText(m, fmtNum(m.kcal, 0)), ownerText(m)].filter(Boolean).join(' · '),
   () => go('meal', { mealId: m.id }), plusButton(m.name, () => logRecipe(m, meal)), null, null, 'Recipe', recipeThumb(m));
@@ -803,7 +803,8 @@ async function mealScreen(root, params) {
   const draft = draftFits(state.draft, found.id, state.depth, portionItems(found, 1).length) ? state.draft : null;
   state.draft = null;
   const start = draft && draft.portion ? draft.portion
-    : { amount: params.amount != null ? params.amount : params.servings != null ? params.servings : 1, unit: params.unit || 'serving' };
+    : params.amount != null || params.servings != null || params.unit ? { amount: params.amount != null ? params.amount : params.servings != null ? params.servings : 1, unit: params.unit || 'serving' }
+      : logStart(found);  // issue #77: the last log of this recipe, else grams, else 1 serving
   let unit = units.some((u) => u.unit === start.unit) ? start.unit : 'serving';
   let pf = portionFraction(found, start.amount, unit);
   if (pf.error) { unit = 'serving'; pf = portionFraction(found, 1, unit); }
@@ -816,7 +817,10 @@ async function mealScreen(root, params) {
   const shareMemo = amountMemo();
   const amountBox = field('Amount', { inputmode: 'decimal', autocomplete: 'off', value: shareMemo.set(shareAmount, unit) });
   const unitSel = select(units.map((u) => ({ value: u.unit, label: u.label })), unit, { 'aria-label': 'Amount unit' });
-  const note = h('p', { class: 'sub', 'aria-live': 'polite' }, portionNote(found, shareAmount, unit));
+  const note = h('span', null, portionNote(found, shareAmount, unit));
+  const noteTag = h('span', { class: 'cooked-tag' });  // Estimated or You Set It beside "Amounts are for 68 g of about 600 g." (issue #77)
+  const paintTag = () => { noteTag.textContent = ['g', 'kg', 'oz', 'lb'].indexOf(unit) >= 0 ? cookedTag(found) : ''; noteTag.hidden = !noteTag.textContent; };
+  paintTag();
   const rows = meal.items.map((it, i) => {
     const d = draft ? draft.rows[i] : null;
     const row = { it, unit: d ? d.unit : it.unit };
@@ -845,6 +849,7 @@ async function mealScreen(root, params) {
     unit = unitSel.value;
     rows.forEach((x) => { if (x.num != null) { x.num = Math.round(x.num * k * 10000) / 10000; x.amt.value = x.memo.set(x.num, x.unit); } });
     note.textContent = portionNote(found, shareAmount, unit);
+    paintTag();
   }
   amountBox.input.addEventListener('change', rescale);
   unitSel.addEventListener('change', () => {
@@ -876,7 +881,7 @@ async function mealScreen(root, params) {
     h('div', { class: 'bar' }, h('button', { class: 'btn ghost', type: 'button', onclick: ctx.back }, 'Back')),
     h('h1', null, meal.name),
     h('div', { class: 'grid2 recipe-log' }, amountBox, h('label', { class: 'field' }, h('span', null, 'Of the recipe'), unitSel)),
-    note,
+    h('p', { class: 'sub cooked-line', 'aria-live': 'polite' }, note, noteTag),
     h('ul', { class: 'list' }, rows.map((r) => r.el)),
     notCounted(found) ? h('p', { class: 'sub not-counted' }, notCountedText(notCounted(found))) : null,
     checkBlock(found),
