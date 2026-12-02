@@ -807,3 +807,27 @@ body.has-undo main { padding-bottom: 96px; }  /* room to scroll the last rows ab
 .add-search { margin: 8px 0; }
 .add-search input[type=search] { width: 100%; }
 .ask-claude .item-title { color: var(--accent); }
+
+/* Today (v94): Scan beside the title, Save As Recipe in a menu on each meal heading, the view link under the entries */
+.today-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.today-head h1 { margin-bottom: 0; }
+.today-head .scan-btn { flex: none; min-height: 44px; padding: 6px 16px; gap: 6px; }
+.today-head .scan-btn .icon { width: 18px; height: 18px; }
+.group-head { display: flex; align-items: center; gap: 4px; }
+.group-head .group { flex: 1; min-width: 0; }
+.meal-group.menu-open { position: relative; z-index: 5; }
+.view-switch { display: block; margin: 0 auto 12px; }
+.micro-bars .refresh { margin: 8px 0 4px; }
+/* Phones: macros, then the meals, then Micro Nutrients, then Calorie Split; the bars take two lines each instead of three */
+@media (max-width: 899px) {
+  .two-col.today { display: flex; flex-direction: column; }
+  .today > .col-a, .today .nutrients { display: contents; }
+  .today .macro-box { order: 1; margin-bottom: 8px; }
+  .today > .col-b { order: 2; }
+  .today .nutrients > .fold { order: 3; }
+  .today .split-box { order: 4; }
+  .macro-box .bar-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 10px; align-items: center; margin: 0 0 8px; }
+  .macro-box .bar-head { grid-column: 1 / -1; font-size: .9375rem; }
+  .macro-box .track { grid-column: 1; height: 8px; margin: 2px 0; }
+  .macro-box .bar-left { grid-column: 2; font-size: .8125rem; }
+}

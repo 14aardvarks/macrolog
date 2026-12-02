@@ -2,6 +2,8 @@ import { groupByMeal, shownMicros, microValue, fmtNum, roundTo } from './util.js
 
 export const VIEWS = ['list', 'table'];
 export const VIEW_LABELS = { list: 'List', table: 'Table' };
+// The Today link that switches views names the other one (v94).
+export const viewSwitchText = (current) => (current === 'table' ? 'Show as List' : 'Show as Table');
 
 // The Today view comes from the Display setting. Anything unknown gives the list.
 export function todayView(display) {

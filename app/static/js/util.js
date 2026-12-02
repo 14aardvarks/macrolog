@@ -518,7 +518,7 @@ export function isEstimate(source) { return source === 'ai'; }
 export function emptyText(kind) {
   if (kind === 'yesterday') return 'Nothing from yesterday.';
   if (kind === 'recent') return 'No past foods yet. Foods you log show up here.';
-  if (kind === 'recipes') return 'No saved recipes. Make one on the Recipes tab, or tap "Save As Recipe" under a meal on Today.';
+  if (kind === 'recipes') return 'No saved recipes. Make one on the Recipes tab, or use "Save As Recipe" in a meal\'s menu on Today.';
   if (kind === 'all') return 'Foods you log, star or save as recipes show up here. Search or scan to start.';
   return 'No favorites yet. Tap the star on a food to add one.';
 }
@@ -1137,7 +1137,7 @@ export function ownerText(rec) {
 // The empty list text for an owner filter with no recipes at all (before search and meal filters).
 export function ownerEmptyText(owner) {
   return recipeOwner(owner) === 'shared' ? sentence('No one has shared a recipe with you yet')
-    : sentence('No recipes yet. Tap New Recipe or Import Recipe, or tap Save As Recipe under a meal on Today');
+    : sentence('No recipes yet. Tap New Recipe or Import Recipe, or use Save As Recipe in a meal\'s menu on Today');
 }
 
 // The Recipes tab shows only the filters that apply (v89, shell audit P15). The owner chips (Mine, Shared With Me, All) show once

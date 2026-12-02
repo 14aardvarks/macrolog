@@ -1,15 +1,13 @@
 import { h, sourceBadge, kcalCue } from './dom.js';
-import { buildTable, columnHeader, VIEWS, VIEW_LABELS } from './tablemodel.js';
+import { buildTable, columnHeader, VIEWS, viewSwitchText } from './tablemodel.js';
 import { isRecipeLog, entryAmountText } from './recipeimport.js';
 import { entryKey } from './util.js';
 
-// The List and Table buttons above the day's entries. onPick(view) runs after a tap.
-export function viewToggle(current, onPick) {
-  const btns = VIEWS.map((v) => h('button', { class: 'chip', type: 'button', 'aria-pressed': v === current ? 'true' : 'false', onclick: () => {
-    btns.forEach((b, i) => b.setAttribute('aria-pressed', VIEWS[i] === v ? 'true' : 'false'));
-    onPick(v);
-  } }, VIEW_LABELS[v]));
-  return h('div', { class: 'chips view-toggle', role: 'group', 'aria-label': 'Entries view' }, btns);
+// One quiet link under the day's entries (v94, was two chips above them): "Show as Table" or "Show as List". onPick(view) runs
+// after a tap; the link then names the other view.
+export function viewSwitch(current, onPick) {
+  const other = (v) => VIEWS.find((x) => x !== v);
+  return h('button', { class: 'link-btn view-switch', type: 'button', onclick: () => onPick(other(current)) }, viewSwitchText(current));
 }
 
 // The day's entries as a table. opts: { display, onOpen(entry), onDelete(entry) }. The Food column stays pinned when it scrolls.

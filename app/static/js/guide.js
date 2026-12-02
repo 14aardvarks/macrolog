@@ -77,7 +77,7 @@ export const GUIDE = [
     'The Sort button sorts by recent, name or most used.',
     'Recipes you added or edited last come first, also on Add.',
     'Tap New Recipe to build one from foods, or Import Recipe to bring one in.',
-    'On Today, Save As Recipe under a meal also makes one.',
+    'On Today, Save As Recipe in a meal\'s three dot menu also makes one.',
     'Tap a recipe, pick the meal and how much, then tap Log.',
     'Log by servings, by percent of the recipe, or by weight or volume.',
     'Weight or volume needs a total yield, like 1200 g, set under Serving Size.',

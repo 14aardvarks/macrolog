@@ -36,7 +36,7 @@ test('mealWord', () => {
 test('emptyText only says the list is empty (nothing is filtered by meal)', () => {
   assert.equal(emptyText('yesterday'), 'Nothing from yesterday.');
   assert.equal(emptyText('favorites'), 'No favorites yet. Tap the star on a food to add one.');
-  assert.equal(emptyText('recipes'), 'No saved recipes. Make one on the Recipes tab, or tap "Save As Recipe" under a meal on Today.');
+  assert.equal(emptyText('recipes'), 'No saved recipes. Make one on the Recipes tab, or use "Save As Recipe" in a meal\'s menu on Today.');
   assert.equal(emptyText('recent'), 'No past foods yet. Foods you log show up here.');
 });
 

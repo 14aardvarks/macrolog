@@ -441,7 +441,7 @@ Screens: Login, Today, Add, Recipes, Picker, Claude fallback, Settings. Bottom n
 - Bar levels (util.js `barLevel(pct)` returns `ok`, `near` or `over`; `barState(total, target)` returns `{ level, cue }` from the exact total and target, so display rounding never moves a bar): ok up to and including 75%, near above 75%, over above 100%. Fill classes `.fill.near` (orange, --bar-near) and `.fill.over` (red, --bar-over), each with light and dark values. Color is never the only cue: near shows the text Near Limit and over shows Over, in a `.cue` span next to the amount (colors --cue-near and --cue-over, chosen for text contrast), and the same word is appended to the bar's `aria-valuetext`. No target, or an unknown total (micro dash), gives ok and no cue. Applies to the four macro bars and the limit micro bars, the only goal bars in the app (the table view has none). Protein and the other macros have no limit versus target flag, so all four use the levels.
   Then entries grouped by meal, each removable and tappable to adjust. On very wide screens the micro section sits under the bars in the middle column.
   Each part follows the Display settings.
-  A List and Table toggle sits above the entries (js/daytable.js, model in js/tablemodel.js, the view is the per-user Display setting `today_view`, default List; tapping the toggle changes the view and also saves it to that setting, so the toggle and the setting are one choice and localStorage is no longer used). Table shows the same
+  A List and Table toggle (since v94 one Show as Table or Show as List link under the entries, daytable.js `viewSwitch`) sits above the entries (js/daytable.js, model in js/tablemodel.js, the view is the per-user Display setting `today_view`, default List; tapping the toggle changes the view and also saves it to that setting, so the toggle and the setting are one choice and localStorage is no longer used). Table shows the same
   /api/day entries (they already carry every micronutrient) with columns Food, Amount, Calories, Carbs, Protein, Fat and the micronutrients chosen in Display (null is "-"), a subtotal row per meal, a Total row and a remove button per row.
   The Food column is pinned (position: sticky) while the table scrolls sideways on phones; on desktop the table takes the full width under the bars.
 - Settings has a Display section (switches saved at once, a Today View List or Table choice, chips for which micronutrients show) and micronutrient targets under Daily Goals.
@@ -483,7 +483,7 @@ Screens: Login, Today, Add, Recipes, Picker, Claude fallback, Settings. Bottom n
   Steps are a numbered list. Each ingredient and step is a button with aria-pressed, a box with a check and a line through the text when ticked; ticks live in
   memory only and reset on leaving. `keepAwake` requests a screen Wake Lock when `navigator.wakeLock` exists (feature detected, errors ignored), asks again when the page
   becomes visible, and the screen's cleanup releases it. No API change.
-- Today quick buttons: Add (plain) then Scan (primary, green) above the list; the order and layout are unchanged.
+- Today quick buttons (before v94): Add (plain) then Scan (primary, green) above the list. Since v94 only Scan, beside the title (see A Calmer Today).
 - Recipe steps (js/steps.js): the review screen of Import Recipe and New Recipe have a Steps section (a textarea per step with Up,
   Down and Remove, Add Step). The recipe screen shows Ingredients (name, amount and grams) then Steps as a numbered list with Edit
   Steps (or Add Steps), saved by PATCH steps. Split Lines Without Claude leaves steps empty; Save As Recipe from Today starts with none.
@@ -1449,3 +1449,20 @@ GET    /api/photos/{name}  -> image/jpeg, Cache-Control "private, max-age=315360
   Full Claude Use still asks on its own after an empty database search (unchanged).
 - Settings, Display: the Default Search Source hint says where Add looks and that Claude puts Ask Claude first.
 - Tests: tests/ui/search.test.mjs, claudesettings.test.mjs, quicklog.test.mjs. Shell cache macrolog-shell-v93.
+
+## A Calmer Today (v94, simplification phase 2, logging audit P8)
+- The Add button is gone (the tab bar has Add). Scan (primary, camera icon) sits in a header row beside the Today title
+  (.today-head), so it is visible on open with no scroll.
+- Phones (under 900 px): .two-col.today is a flex column and .col-a and .nutrients are display contents, so the order is the macro
+  bars (.macro-box, two lines each: label and value, then a thin track with the remaining text beside it), then the entries
+  (the suggestion, the meal groups, the view link), then Micro Nutrients, then Calorie Split. At 390 x 844 the first entry starts at
+  about y 420 instead of 907. Wide screens keep their columns.
+- Save As Recipe moved from a button under every meal group into a three dot menu on the meal heading (.group-head, menu.js
+  `menuButton`, one item, accessible name "More for Breakfast"); choosing it opens the same checklist under the group, name focused
+  (app.js `saveMealBox` returns { el, ask }).
+- Refresh Nutrients for the day sits inside the Micro Nutrients section, under its bars (micros.js `microSection(d, display,
+  onToggle, extra)`), so it shows only when that section is open.
+- The List and Table chips are one quiet link under the entries (daytable.js `viewSwitch`, tablemodel.js `viewSwitchText`: "Show as
+  Table" or "Show as List"), still saving today_view; it shows only with entries and the Table View switch on. Empty Today says
+  "Nothing logged yet. Tap Scan, or Add in the tab bar.".
+- Tests: tests/test_static_shell.py, tests/ui/today.test.mjs. Shell cache macrolog-shell-v94.

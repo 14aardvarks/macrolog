@@ -8,7 +8,8 @@ import {
   ownerText, sortRecipes, goalHintText, addListItems, yesterdayMeals, yesterdayTitle, plural, sameMealText, logItemsLabel, MAX_AI_TEXT, CLAUDE_CAP_NOTE, FALLBACK_TEXT, FALLBACK_FAILED,
 } from './util.js';
 import { microSection, displaySection, microTargets } from './micros.js';
-import { viewToggle, dayTable } from './daytable.js';
+import { viewSwitch, dayTable } from './daytable.js';
+import { menuButton } from './menu.js';
 import { todayView } from './tablemodel.js';
 import { renderPicker } from './picker.js';
 import { renderScan } from './scan.js';
@@ -381,6 +382,10 @@ async function loginScreen(root) {
 
 // ---------- today ----------
 
+// Today (v94, logging audit P8): Scan sits in the header beside the title (the Add button is gone, the tab bar has Add). On a phone
+// the order is the compact macro bars, then the meals, then Micro Nutrients (Refresh Nutrients inside it), then Calorie Split;
+// wide screens keep their columns. Save As Recipe is in a three dot menu on each meal heading, and the List or Table choice is
+// one quiet link under the entries (it still saves today_view).
 async function todayScreen(root) {
   const d = await api.day(localDate());
   const suggest = await sameAsYesterday(d);
@@ -395,40 +400,44 @@ async function todayScreen(root) {
       h('div', { class: 'bar-left' }, remainingText(d.remaining[k], unit)));
   });
   const status = h('div', { 'aria-live': 'polite' });
-  const groups = () => groupByMeal(d.entries).map((g) => h('div', null,
-    h('h2', { class: 'group' }, g.label, h('span', null, fmtNum(g.kcal, 0) + ' kcal')),
-    g.entries.length ? h('ul', { class: 'list' }, g.entries.map((e) => entryRow(e, root))) : null,
-    g.entries.length ? saveMealBox(g, status) : null));
+  const groups = () => groupByMeal(d.entries).map((g) => {
+    const wrap = h('div', { class: 'meal-group' });
+    const save = saveMealBox(g, status);
+    wrap.append(h('div', { class: 'group-head' }, h('h2', { class: 'group' }, g.label, h('span', null, fmtNum(g.kcal, 0) + ' kcal')),
+      menuButton(wrap, [{ key: 'save', label: 'Save As Recipe' }], 'More for ' + g.label, () => save.ask(), { btnClass: 'row-menu-btn', wrapClass: 'row-menu' })),
+    h('ul', { class: 'list' }, g.entries.map((e) => entryRow(e, root))), save.el);
+    return wrap;
+  });
   const removeEntry = async (e) => {
     try { if (await removeRow(e)) await refreshToday(e); } catch (err) { show(status, message(err.message, 'error')); }
   };
   const openEntry = (e) => openRow(e);
   const disp = state.display;
-  const micros = microSection(d, disp, (open) => { ctx.saveDisplay({ micros_open: open }).catch(() => {}); });
+  const refresh = refreshLoggedControl({ scope: 'day:' + d.day, label: 'Refresh Nutrients', quiet: true,
+    load: (claude) => api.missingNutrients(d.day, claude), onFinish: () => refreshToday() }).el;
+  const micros = microSection(d, disp, (open) => { ctx.saveDisplay({ micros_open: open }).catch(() => {}); }, refresh);
   const nutrients = disp.show_macros !== false || micros ? h('div', { class: 'nutrients' },
-    disp.show_macros !== false ? [h('h2', null, 'Macro Nutrients'), h('div', { class: 'bars' }, bars)] : null, micros,
-    micros ? refreshLoggedControl({ scope: 'day:' + d.day, label: 'Refresh Nutrients', quiet: true,
-      load: (claude) => api.missingNutrients(d.day, claude), onFinish: () => refreshToday() }).el : null) : null;
+    disp.show_macros !== false ? h('div', { class: 'macro-box' }, h('h2', null, 'Macro Nutrients'), h('div', { class: 'bars' }, bars)) : null, micros) : null;
   const body = h('div', { class: 'entries-body' });
   const grid = h('div', { class: 'two-col today' });
+  const canTable = d.entries.length > 0 && disp.show_table !== false;
   const paint = (view) => {
     grid.classList.toggle('table-mode', view === 'table' && d.entries.length > 0);
     clear(body);
-    if (!d.entries.length) body.appendChild(message('Tap Add to log your first food.'));
+    if (!d.entries.length) body.appendChild(message('Nothing logged yet. Tap Scan, or Add in the tab bar.'));
     if (d.entries.length && view === 'table') body.appendChild(dayTable(d.entries, { display: disp, onOpen: openEntry, onDelete: removeEntry }));
     else groups().forEach((g) => body.appendChild(g));
+    if (canTable) body.appendChild(viewSwitch(view, (v) => { paint(v); ctx.saveDisplay({ today_view: v }).catch(() => {}); }));
   };
   const view = disp.show_table === false ? 'list' : todayView(disp);
   paint(view);
   grid.append(h('div', { class: 'col-a' }, disp.show_split !== false ? h('div', { class: 'split-box' }, h('h2', null, 'Calorie Split'), splitChart(d)) : null, nutrients),
-    h('div', { class: 'col-b' }, h('div', { class: 'quick-row top', role: 'group', 'aria-label': 'Add food' },
-      h('button', { class: 'btn', type: 'button', onclick: () => go('add', {}) }, 'Add'),
-      h('button', { class: 'btn primary', type: 'button', onclick: () => go('scan', { autostart: true }) }, cameraIcon(), 'Scan')),
-      suggest, d.entries.length && disp.show_table !== false ? viewToggle(view, (v) => { paint(v); ctx.saveDisplay({ today_view: v }).catch(() => {}); }) : null, body, status));
+    h('div', { class: 'col-b' }, suggest, body, status));
   // Until goals are saved once, the default goal is named with a Change link, so a 3000 kcal default is never silently assumed (v89).
   const goalHint = d.goals_set === false ? h('p', { class: 'sub goal-hint' }, goalHintText(d.targets.kcal),
     h('button', { class: 'link-btn', type: 'button', onclick: () => go('settings') }, 'Change')) : null;
-  root.appendChild(h('section', { class: 'screen wide' }, h('h1', null, 'Today'), goalHint, grid));
+  root.appendChild(h('section', { class: 'screen wide' }, h('div', { class: 'today-head' }, h('h1', null, 'Today'),
+    h('button', { class: 'btn primary scan-btn', type: 'button', onclick: () => go('scan', { autostart: true }) }, cameraIcon(), 'Scan')), goalHint, grid));
 }
 
 // One tap suggestion on Today (v91, logging audit P6): while the meal of the moment has nothing logged today and yesterday had
@@ -470,10 +479,11 @@ function entryRow(e, root) {
   return foodRow(title, sub, open, del, e, e.source);
 }
 
-// One Save as recipe button per meal group. It opens a checklist of that group's entries, all ticked.
+// Save As Recipe for one meal group, opened from the heading's three dot menu (v94): a checklist of that group's entries, all ticked.
+// Returns { el, ask }: el holds the form while it is open and is empty otherwise.
 function saveMealBox(g, status) {
   const box = h('div', { class: 'save-meal' });
-  const reset = () => show(box, h('button', { class: 'btn', type: 'button', onclick: ask }, 'Save As Recipe'));
+  const reset = () => show(box, null);
   function ask() {
     // A logged recipe is one row here but stands for its ingredient rows, so the new recipe holds ingredients.
     const rows = saveRecipeRows(g.entries).map((r) => ({ r,
@@ -497,9 +507,10 @@ function saveMealBox(g, status) {
       h('span', { class: 'item-title' }, x.r.name), h('span', { class: 'unit' }, x.r.text)))),
     name, h('div', { class: 'row' }, save, h('button', { class: 'btn ghost', type: 'button', onclick: reset }, 'Cancel'))));
     sync();
+    name.input.focus();
   }
   reset();
-  return box;
+  return { el: box, ask };
 }
 
 // ---------- add ----------

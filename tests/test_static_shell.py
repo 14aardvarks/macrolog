@@ -45,7 +45,7 @@ def test_service_worker_waits_for_the_update_banner():
     install = re.search(r"addEventListener\('install'.*?\n\}\);", sw, re.S).group(0)
     assert "skipWaiting" not in install
     assert "SKIP_WAITING" in sw and "self.skipWaiting()" in sw
-    assert "macrolog-shell-v93" in sw and "'/js/update.js'" in sw
+    assert "macrolog-shell-v94" in sw and "'/js/update.js'" in sw
     assert (STATIC / "js" / "update.js").is_file()
 
 
@@ -61,9 +61,9 @@ def test_cooking_view_is_in_the_shell_and_wired():
 
 def test_today_scan_button_is_the_primary_one():
     app = (STATIC / "js" / "app.js").read_text()
-    row = re.search(r"aria-label': 'Add food'.*?\n.*?\n.*?\n", app, re.S).group(0)
-    assert "btn', type: 'button', onclick: () => go('add'" in row
-    assert "btn primary', type: 'button', onclick: () => go('scan'" in row
+    head = re.search(r"h\('div', \{ class: 'today-head' \}.*?\n.*?\n", app, re.S).group(0)
+    assert "btn primary scan-btn', type: 'button', onclick: () => go('scan'" in head
+    assert "go('add'" not in head and "'Add food'" not in app  # no Add button on Today since v94: the tab bar has Add
 
 
 def test_routes_module_is_in_the_shell_and_wired():
@@ -94,7 +94,7 @@ def test_photo_modules_are_in_the_shell_and_photos_are_never_cached():
 def test_recipe_cards_module_is_in_the_shell():
     sw = (STATIC / "sw.js").read_text()
     assert "'/js/recipecards.js'" in sw and (STATIC / "js" / "recipecards.js").is_file()
-    assert "macrolog-shell-v93" in sw
+    assert "macrolog-shell-v94" in sw
 
 
 def test_recipe_first_modules_are_in_the_shell_and_the_old_match_screen_is_gone():

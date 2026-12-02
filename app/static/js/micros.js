@@ -17,8 +17,9 @@ export function collapsible(title, open, body, onToggle, tag = 'h2') {
   return h('div', { class: 'fold' }, h(tag, { class: 'fold-head' }, btn), body);
 }
 
-// Today: one bar row per shown nutrient. d is the /api/day payload. Returns null when nothing is shown.
-export function microSection(d, display, onToggle) {
+// Today: one bar row per shown nutrient. d is the /api/day payload. Returns null when nothing is shown. extra: a node shown inside the
+// open section under the bars (Today's Refresh Nutrients, v94).
+export function microSection(d, display, onToggle, extra) {
   const list = shownMicros(display);
   if (!list.length || !d.micros) return null;
   const rows = list.map((meta) => {
@@ -35,7 +36,7 @@ export function microSection(d, display, onToggle) {
       h('div', { class: 'fill ' + level, style: 'width:' + barWidth(m.percent) + '%' })),
       h('div', { class: 'bar-left' }, kind + (note ? ' · ' + note : '')));
   });
-  return collapsible('Micro Nutrients', !!(display && display.micros_open), h('div', { class: 'bars micro-bars' }, rows), onToggle);
+  return collapsible('Micro Nutrients', !!(display && display.micros_open), h('div', { class: 'bars micro-bars' }, rows, extra || null), onToggle);
 }
 
 // Picker: small cells for the shown nutrients (fiber already sits with the macros). update(p) fills them from a preview.
