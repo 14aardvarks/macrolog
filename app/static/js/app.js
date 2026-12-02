@@ -386,7 +386,7 @@ async function loginScreen(root) {
 // ---------- today ----------
 
 // Today (v94, logging audit P8): Scan sits in the header beside the title (the Add button is gone, the tab bar has Add). On a phone
-// the order is the compact macro bars, then the meals, then Micro Nutrients (Refresh Nutrients inside it), then Calorie Split;
+// the order is Calorie Split, the macro bars, Micro Nutrients (Refresh Nutrients inside it), then the meals;
 // wide screens keep their columns. Save As Recipe is in a three dot menu on each meal heading, and the List or Table choice is
 // one quiet link under the entries (it still saves today_view).
 async function todayScreen(root) {
