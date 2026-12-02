@@ -28,7 +28,8 @@ export const GUIDE = [
   { heading: 'The Picker', bullets: [
     'Two wheels: amount on the left, unit on the right.',
     'Scroll, use the arrow keys, or tap a row to pick it.',
-    'Tap the chosen amount, or Type, to enter it. Try 1/2 or 1,5.',
+    'Tap the chosen amount to type it. Try 1/2 or 1,5.',
+    'Meal and Log stay at the bottom, just above the tabs.',
     'Servings count in quarters, like 1/4 or 1 1/2, or 0.25 and 1.5.',
     'Choose fractions or decimals in Settings, under Show amounts as.',
     'Fractions cover servings, cups, spoons and counts. Grams and ounces stay decimal.',

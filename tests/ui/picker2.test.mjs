@@ -119,3 +119,16 @@ test('draftFits needs the same recipe, depth and row count', () => {
   assert.equal(draftFits(d, 3, 2, 3), false);
   assert.equal(draftFits(null, 3, 2, 2), false);
 });
+
+test('picker: no Type button, Meal and Log in the sticky footer on every logging screen', async () => {
+  const { readFileSync } = await import('node:fs');
+  const js = (f) => readFileSync(new URL('../../app/static/js/' + f, import.meta.url), 'utf8');
+  const picker = js('picker.js');
+  assert.ok(!picker.includes('typeBtn') && !picker.includes('Type\')'), 'Type button is back');
+  assert.match(picker, /stickyActions\(status, adjust != null \? null : mealSel, logBtn\)/);
+  assert.match(picker, /e\.key === 'Enter' \|\| e\.key === 'F2'\) onTap\(idx, true\)/);
+  assert.match(js('recipelog.js'), /stickyActions\(status, mealSel, saveBtn\)/);
+  assert.match(js('app.js'), /stickyActions\(status, mealSel, h\('button'/);
+  const css = readFileSync(new URL('../../app/static/style.css', import.meta.url), 'utf8');
+  assert.match(css, /\.sticky-actions \{ position: sticky;[^}]*bottom: calc\(57px \+ env\(safe-area-inset-bottom, 0px\)\)/);
+});

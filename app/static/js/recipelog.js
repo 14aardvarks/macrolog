@@ -2,7 +2,7 @@
 // to log it again. Shows the portion, the combined nutrition and the ingredients (read only). Today: change the portion
 // (the server rescales every row), move it to another meal, or remove it. Yesterday (params.copy): Log puts a copy on today.
 import { api } from './api.js';
-import { h, field, message, show, select, sourceBadge, kcalCue, checkBlock, weightTagNode } from './dom.js';
+import { h, field, message, show, select, sourceBadge, kcalCue, checkBlock, weightTagNode, stickyActions } from './dom.js';
 import { MEALS, MEAL_LABELS, fmtNum, qtyText, amountText, amountMemo, ingredientText } from './util.js';
 import { portionUnits, portionFraction, portionAmount, recipeAmountText, scaledLog, partsText } from './recipeimport.js';
 import { fillMacroBar } from './chart.js';
@@ -111,13 +111,11 @@ export async function renderRecipeLog(root, params, ctx) {
     micros.el,
     h('h2', null, copy ? 'Log Again' : 'Change'),
     h('div', { class: 'grid2 recipe-log' }, amount, h('label', { class: 'field' }, h('span', null, 'Of the recipe'), unitSel)),
-    h('label', { class: 'field' }, h('span', null, 'Meal'), mealSel),
-    status,
-    saveBtn,
     h('h2', null, 'Ingredients'),
     checkBlock({ items: (log.parts || []).map((p) => ({ ...p, food: { name: p.name } })) }),
     parts,
     copy ? null : removeStatus,
-    copy ? null : h('button', { class: 'btn danger', type: 'button', onclick: remove }, 'Remove Recipe')));
+    copy ? null : h('button', { class: 'btn danger', type: 'button', onclick: remove }, 'Remove Recipe'),
+    stickyActions(status, mealSel, saveBtn)));  // Meal and Log or Save Changes stay above the bottom nav (v87)
   paint(log, log.amount);
 }

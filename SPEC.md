@@ -454,7 +454,8 @@ Screens: Login, Today, Add, Recipes, Picker, Claude fallback, Settings. Bottom n
   Typing a barcode of digits also works. Meals tab opens a checklist with amounts adjustable, one Log button.
 - Picker: NEVER auto-logs. A vertical scroll-snap wheel for the amount using the unit's `step`, a unit dropdown from `units`
   (label's own unit selected first), live macros from /api/preview (debounced, show "estimated" when flagged), favorite star, meal selector,
-  one Log button. Tapping the number lets the user type an exact value.
+  one Log button. Tapping the number lets the user type an exact value. Since v87 the Meal select and Log sit in a sticky footer above
+  the bottom nav and there is no Type button (see Picker Sticky Footer).
 - Lookup failure: show "Not Found" with two buttons, "Ask Claude" (only if can_ask_ai) and "Enter Manually". Ask Claude suggests photographing the NUTRITION
   LABEL (optionally with the barcode in the same photo), resizes images client side (max 1280 px, JPEG 0.8), uploads, shows the draft in an editable form
   with any warnings, and only saves via POST /api/foods after the user confirms.
@@ -558,7 +559,7 @@ Screens: Login, Today, Add, Recipes, Picker, Claude fallback, Settings. Bottom n
 - Picker layout never shifts while units or amounts change: the "1 serving = 28 g" line (`.base-line`) always takes one line of height and is
   empty when there is nothing to show (label unit, serving, %), and the Estimated Conversion badge sits in a fixed `.badge-slot` that is
   hidden with visibility, not removed. Both stay on one line (ellipsis), so the unit wheel, kcal and macro block and the Meal and Log
-  controls below keep their position for every unit.
+  controls below keep their position for every unit (the Meal and Log footer is sticky since v87).
 - Update banner (js/update.js `watchUpdates`, `updateBanner`, `startUpdates`): sw.js no longer calls skipWaiting while installing; a new worker waits.
   When one is installed and waiting while another controls the page (or a new worker took over by itself), a sticky bar at the top of the app
   reads "Update Available" with a Reload button (role status, light and dark). Reload posts `{type: 'SKIP_WAITING'}` to the waiting worker (sw.js
@@ -1332,4 +1333,15 @@ GET    /api/photos/{name}  -> image/jpeg, Cache-Control "private, max-age=315360
   `recipePhotoAction(key, meal, say, undone)` takes a repaint for after Undo and returns PHOTO_REMOVED without a second toast.
 - Guide bullets say Undo instead of asks first. Tests: tests/test_undo.py, tests/ui/trash.test.mjs, mealfilter.test.mjs.
   Shell cache macrolog-shell-v86.
+
+## Picker Sticky Footer (v87, simplification phase 1)
+- The picker, the recipe log screen (recipelog.js) and Add's recipe checklist (app.js `mealScreen`) end with dom.js `stickyActions(status,
+  mealSel, btn)`: a `.sticky-actions` footer (position sticky, bottom 57 px plus the safe area, so it sits right above the bottom nav,
+  background --bg, top border) holding the error line, then the Meal select (caption Meal; none on a recipe row pick) beside the main
+  button (Log, Save Changes or Done). Logging or saving never needs a scroll at 390 x 844. Remove Entry and Remove Recipe stay at the
+  end of the screen body. render() sets body.has-footer while a screen has one, which lifts the toast above it.
+- The Type button is gone. The amount wheel's band is a full outline and the chosen row shows a pencil, so it reads as a field:
+  tapping the chosen amount types it (as before), and Enter or F2 on the focused amount wheel does the same for keyboards
+  (`makeWheel` onTap). The wheel's accessible name says so. Typing keeps the same box in place of the wheel.
+- Guide: "Tap the chosen amount to type it." and "Meal and Log stay at the bottom, just above the tabs." Shell cache macrolog-shell-v87.
 

@@ -185,3 +185,10 @@ export function sourceLine(source) {
 export function extLink(href, text) {
   return h('a', { href, target: '_blank', rel: 'noopener noreferrer' }, text);
 }
+
+// The sticky footer of the picker, the recipe log screen and the recipe checklist: errors, then the Meal select (when there is
+// one) beside the main button. It sticks above the bottom nav while the rest of the screen scrolls.
+export function stickyActions(status, mealSel, btn) {
+  return h('div', { class: 'sticky-actions' }, status,
+    h('div', { class: 'sticky-row' }, mealSel ? h('label', { class: 'sticky-meal' }, h('span', { class: 'sticky-cap' }, 'Meal'), mealSel) : null, btn));
+}

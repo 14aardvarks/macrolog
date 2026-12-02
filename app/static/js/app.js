@@ -1,6 +1,6 @@
 import { api, setUnauthorizedHandler } from './api.js';
 import { toast, settleToast } from './toast.js';
-import { h, clear, select, field, message, show, cameraIcon, sourceBadge, kcalCue, checkBlock } from './dom.js';
+import { h, clear, select, field, message, show, cameraIcon, sourceBadge, kcalCue, checkBlock, stickyActions } from './dom.js';
 import {
   MEALS, MEAL_LABELS, parseDecimal, parseAmount, amountText, servingText, qtyText, amountMemo, setAmountFormat, unitLabel, fmtNum, fmtAmount, groupByMeal, mealGroupsAll, quickLabel, checkedItems, canSaveRecipe, rowAmountText, applyRowPick, draftFits, localDate, progressText, remainingText,
   sentence, matchAmount, linePick, newRecipeDraft, recipeAddRow, recipeSetRow, stepsBack, barWidth, barState, debounce, digitsOnly, guessMeal, pctTotal, latestGuard, MEAL_FILTERS, MEAL_FILTER_LABELS, filterByMeal, filterSaved, pageOf, PAGE_SIZE, emptyText,
@@ -240,6 +240,7 @@ async function render(entry) {
   if (!guard.isLatest(ticket)) { if (cleanup) cleanup(); return; }
   state.cleanup = cleanup;
   clear(main).appendChild(box);
+  document.body.classList.toggle('has-footer', !!box.querySelector('.sticky-actions'));  // the toast sits above a sticky footer
   box.dispatchEvent(new Event('mounted'));
   if (hold) restoreToday(hold);
   else {
@@ -835,8 +836,7 @@ async function mealScreen(root, params) {
     h('ul', { class: 'list' }, rows.map((r) => r.el)),
     notCounted(found) ? h('p', { class: 'sub not-counted' }, notCountedText(notCounted(found))) : null,
     checkBlock(found),
-    h('label', { class: 'field' }, h('span', null, 'Meal'), mealSel), status,
-    h('button', { class: 'btn primary', type: 'button', onclick: log }, 'Log')));
+    stickyActions(status, mealSel, h('button', { class: 'btn primary', type: 'button', onclick: log }, 'Log'))));  // above the bottom nav (v87)
 }
 
 // ---------- a recipe row: a picked food goes straight back ----------

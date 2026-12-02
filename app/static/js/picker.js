@@ -1,5 +1,5 @@
 import { api } from './api.js';
-import { h, clear, select, message, show, sourceLine, kcalCue } from './dom.js';
+import { h, clear, select, message, show, sourceLine, kcalCue, stickyActions } from './dom.js';
 import { fillMacroBar } from './chart.js';
 import { microGrid } from './micros.js';
 import { refreshControl } from './refresh.js';
@@ -12,7 +12,8 @@ const ROW = 44;
 const PAD = 2;  // blank rows above and below, so the chosen row sits in the middle of five
 
 // A vertical scroll-snap wheel. items: [{ text, est }]. onPick(i) runs when the row under the band changes;
-// onTap(i, wasSelected) runs when a row is tapped. Programmatic placement is locked so it never reports a pick.
+// onTap(i, wasSelected) runs when a row is tapped, and for Enter on the chosen row (keyboard typing on the amount wheel).
+// Programmatic placement is locked so it never reports a pick.
 function makeWheel(prefix, label, onPick, onTap) {
   let count = 0;
   let idx = 0;
@@ -50,6 +51,7 @@ function makeWheel(prefix, label, onPick, onTap) {
     if (k !== undefined) move(idx + k);
     else if (e.key === 'Home') move(0);
     else if (e.key === 'End') move(count - 1);
+    else if (e.key === 'Enter' || e.key === 'F2') onTap(idx, true);
     else return;
     e.preventDefault();
   }
@@ -90,14 +92,15 @@ export async function renderPicker(root, params, ctx) {
   const mealSel = select(meals, meal || 'none', { 'aria-label': 'Meal' });
 
   const unitWheel = makeWheel('unit-', 'Unit', (i) => pickUnit(i), () => {});
-  const amtWheel = makeWheel('amt-', 'Amount', (i) => setAmount(amtValues[i]), (i, was) => { if (was) startTyping(); });
+  // The chosen amount looks like a field (outline and a pencil): tapping it, or Enter, types the amount. No Type button (v87).
+  const amtWheel = makeWheel('amt-', 'Amount. Tap the chosen amount or press Enter to type it', (i) => setAmount(amtValues[i]), (i, was) => { if (was) startTyping(); });
+  amtWheel.wrap.classList.add('amt-wrap');
   const amountIn = h('input', { type: 'text', inputmode: 'decimal', class: 'amount-input', 'aria-label': 'Amount', autocomplete: 'off',
     enterkeyhint: 'done', oninput: onType, onblur: () => finishTyping(false), onkeydown: onAmountKey });
   const typeBox = h('div', { class: 'type-box', hidden: '', style: 'height:' + (ROW * (2 * PAD + 1) + 2) + 'px' }, amountIn);
   const wordIn = h('input', { type: 'text', class: 'unit-custom', maxlength: CUSTOM_UNIT_MAX, placeholder: CUSTOM_UNIT_HINT, autocomplete: 'off', autocapitalize: 'none',
     enterkeyhint: 'done', 'aria-label': 'Your own unit', value: st.word, oninput: onWord });
   const wordBox = h('label', { class: 'field pick-custom', hidden: '' }, h('span', null, 'Your Unit'), wordIn);
-  const typeBtn = h('button', { class: 'type-btn', type: 'button', onclick: startTyping }, '\u270E Type');
   let amtValues = [];
   let typing = false;
   const sub = h('p', { class: 'sub' });
@@ -120,7 +123,7 @@ export async function renderPicker(root, params, ctx) {
     h('h1', null, food.name),
     sub, sourceLine(food.source), baseLine,
     h('div', { class: 'pick-row' },
-      h('div', { class: 'pick-col' }, h('span', { class: 'pick-cap' }, 'Amount'), amtWheel.wrap, typeBox, typeBtn),
+      h('div', { class: 'pick-col' }, h('span', { class: 'pick-cap' }, 'Amount'), amtWheel.wrap, typeBox),
       h('div', { class: 'pick-col' }, h('span', { class: 'pick-cap' }, 'Unit'), unitWheel.wrap)),
     wordBox,
     gramLine,
@@ -129,9 +132,9 @@ export async function renderPicker(root, params, ctx) {
     h('div', { class: 'macros' }, macroCell('Carbs g', 'pv-carbs'), macroCell('Protein g', 'pv-protein'),
       macroCell('Fat g', 'pv-fat'), macroCell('Fiber g', 'pv-fiber')),
     showBar ? mbar : null, micros.el, aiMicrosText(food) ? h('p', { class: 'sub' }, aiMicrosText(food)) : null, canRefresh(food) ? refreshControl(food, () => runPreview()).el : null, h('div', { class: 'badge-slot' }, estBadge),
-    adjust != null ? null : h('label', { class: 'field' }, h('span', null, 'Meal'), mealSel),
-    status, logBtn,
-    edit ? h('button', { class: 'btn danger', type: 'button', onclick: remove }, 'Remove Entry') : null));
+    edit ? h('button', { class: 'btn danger', type: 'button', onclick: remove }, 'Remove Entry') : null,
+    // Meal and Log stay in reach above the bottom nav (v87, js/style.css .sticky-actions), so no scroll is needed to log or save.
+    stickyActions(status, adjust != null ? null : mealSel, logBtn)));
 
   const preview = debounce(runPreview, 180);
   paintStar();
@@ -179,7 +182,6 @@ export async function renderPicker(root, params, ctx) {
     amountIn.value = typedMemo.set(st.amount, st.unit);
     amountIn.setAttribute('aria-invalid', 'false');
     amtWheel.wrap.hidden = true;
-    typeBtn.style.visibility = 'hidden';  // keeps the layout still, so a tap on Log still lands
     typeBox.hidden = false;
     amountIn.focus();
     amountIn.select();
@@ -194,7 +196,6 @@ export async function renderPicker(root, params, ctx) {
     typing = false;
     const v = cancel ? null : typedMemo.value(amountIn.value);
     typeBox.hidden = true;
-    typeBtn.style.visibility = '';
     amtWheel.wrap.hidden = false;
     if (v != null && v > 0) { st.amount = v; st.ref = { amount: v, unit: st.unit }; }
     buildAmounts();
