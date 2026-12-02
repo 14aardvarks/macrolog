@@ -303,7 +303,7 @@ export async function recipePhotoAction(key, meal, say, undone) {
   if (key === 'photo-link') {
     const saved = await askPhotoLink(meal.photo_url, async (url) => { meal.photo_url = (await api.patchMeal(meal.id, { photo_url: url })).photo_url; });
     if (!saved) return '';
-    return meal.photo_url && photosOn() && photoUrl(meal.photo) ? 'Link saved. The uploaded photo still shows. Remove Photo to use the link.' : 'Photo link saved.';
+    return meal.photo_url && photosOn() && photoUrl(meal.photo) ? 'Link saved. The uploaded photo still shows first.' : 'Photo link saved.';
   }
   if (key === 'photo-remove') {  // an upload is deleted (which clears the link too), else the link is cleared
     const upload = photosOn() && meal.photo;
@@ -348,18 +348,21 @@ export function photoChooser(meal, say, undone) {
 // or the placeholder, with an Add Photo (or Change Photo) menu over its corner for editors: Upload Photo, Take Photo, Paste Image
 // Link and Remove Photo. Shown while photos are on, or when the recipe has a link, or for an editor (so a link can be pasted
 // with photos off). A link that fails to load shows the placeholder.
+// Audit 2 (screen P8): with no photo there is no band at all; Add Photo lives in the recipe's More menu, and the hero comes back once a
+// photo is added (the returned node's repaint()).
 export function photoHero(meal, canEdit) {
-  if (!photosOn() && !linkPhotoSrc(meal) && !canEdit) return null;
   const box = h('div', { class: 'hero' });
   const status = h('div', { 'aria-live': 'polite' });
+  const wrap = h('div', { class: 'hero-wrap' }, box, status);
   let failed = false;
   function paint(focus) {
     clear(box);
     const p = failed ? null : recipePhotoSrc(meal, photosOn());
-    box.className = 'hero' + (p ? '' : ' hero-empty');
-    box.appendChild(p ? h('div', { class: 'hero-box' }, h('img', { referrerpolicy: p.link ? 'no-referrer' : null, src: p.src, alt: photoAlt(meal.name), decoding: 'async',
-      onerror: () => { failed = true; paint(false); } }))
-      : h('div', { class: 'hero-box' }, photoPlaceholder(meal, 'hero-ph')));
+    box.className = 'hero';
+    box.hidden = !p;
+    if (!p) return;
+    box.appendChild(h('div', { class: 'hero-box' }, h('img', { referrerpolicy: p.link ? 'no-referrer' : null, src: p.src, alt: photoAlt(meal.name), decoding: 'async',
+      onerror: () => { failed = true; paint(false); } })));
     if (!canEdit) return;
     const label = photoButtonLabel(meal, photosOn());
     const menu = menuButton(box, photoMenuItems(meal, photosOn()), label, act, { btnClass: 'btn hero-btn', wrapClass: 'hero-menu', title: label, face: label });
@@ -378,7 +381,8 @@ export function photoHero(meal, canEdit) {
     } catch (e) { show(status, message(e.message, 'error')); }
   }
   paint(false);
-  return h('div', { class: 'hero-wrap' }, box, status);
+  wrap.repaint = (focus) => { failed = false; paint(focus); };
+  return wrap;
 }
 
 // The Photo section of the recipe screen and the food form. kind: 'food' or 'meal'. item: { id, name, photo }.

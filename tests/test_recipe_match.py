@@ -20,7 +20,8 @@ def imported(client, rows=ROWS, **kw):
 
 def test_import_saves_every_row_unmatched(a, b):
     m = imported(a)
-    assert (m["matched"], m["needed"], m["skipped"], m["complete"], m["servings"], m["meals"]) == (0, 3, 0, False, 2, ["lunch"])
+    # salt to taste has no amount: a reference line, never needed for a complete recipe (audit 2, screen P9)
+    assert (m["matched"], m["needed"], m["skipped"], m["references"], m["complete"], m["servings"], m["meals"]) == (0, 2, 0, 1, False, 2, ["lunch"])
     assert [i["src"]["text"] for i in m["items"]] == ["2 slices bread", "4 tbsp peanut butter, smooth", "salt, to taste"]
     assert m["items"][1]["src"] == {"text": "4 tbsp peanut butter, smooth", "amount": 4, "unit": "tbsp", "name": "peanut butter", "note": "smooth",
                                     "pkg_amount": None, "pkg_unit": None, "estimated": False, "est_source": None, "was_amount": None, "was_unit": None, "weight_reason": None}
@@ -51,7 +52,7 @@ def test_match_skip_totals_and_partial_logging(a, b):
     r = a.post(url + "/log", json={})
     assert r.status_code == 400 and r.json()["detail"] == "Match at least one ingredient to log this recipe."
     r = a.patch(f"{url}/items/{ids[0]}", json={"food_id": bread["id"], "amount": 2, "unit": "slice"}).json()
-    assert (r["matched"], r["needed"], r["kcal"]) == (1, 3, 180)
+    assert (r["matched"], r["needed"], r["kcal"]) == (1, 2, 180)
     assert r["items"][0]["food"]["name"] == "Bread" and r["items"][0]["src"]["text"] == "2 slices bread"
     # bad unit for the food, other user's recipe, unknown item, partial bodies
     assert a.patch(f"{url}/items/{ids[1]}", json={"food_id": pb["id"], "amount": 4, "unit": "x" * 31}).status_code == 400
@@ -61,7 +62,7 @@ def test_match_skip_totals_and_partial_logging(a, b):
     assert a.patch(f"{url}/items/{ids[1]}", json={"skipped": "yes"}).status_code == 400
     assert a.patch(f"{url}/items/{ids[1]}", json={}).status_code == 400
     r = a.patch(f"{url}/items/{ids[1]}", json={"food_id": pb["id"], "amount": 4, "unit": "tbsp"}).json()
-    assert (r["matched"], r["complete"], r["kcal"]) == (2, False, 560)
+    assert (r["matched"], r["complete"], r["kcal"]) == (2, True, 560)  # salt to taste is a reference line (audit 2, screen P9)
     assert r["per_serving"]["kcal"] == 280 and r["totals"]["fiber"] == 10
     assert a.post(url + "/log", json={}).status_code == 200  # salt is still open, and that is fine
     r = a.patch(f"{url}/items/{ids[2]}", json={"skipped": True}).json()
@@ -310,7 +311,7 @@ def test_a_removed_row_can_be_put_back_where_it_was(a):
 
 
 def test_partial_recipe_logs_only_matched_rows(a):
-    m = imported(a, rows=[*ROWS, {"name": "pepper"}, {"name": "cumin"}])
+    m = imported(a, rows=[*ROWS, {"name": "pepper", "amount": 1, "unit": "tsp"}, {"name": "cumin", "amount": 1, "unit": "tsp"}])
     bread, pb = food(a), food(a, PB)
     ids = [i["id"] for i in m["items"]]
     url = f"/api/meals/{m['id']}"
@@ -329,18 +330,18 @@ def test_partial_recipe_logs_only_matched_rows(a):
     r = a.post(url + "/log", json={"items": [{"food_id": bread["id"], "amount": 1, "unit": "slice"}]})
     assert r.status_code == 200 and r.json()["entries"][0]["kcal"] == 90
     r = a.get(url).json()
-    assert [i["src"]["text"] for i in r["items"]] == ["2 slices bread", "4 tbsp peanut butter, smooth", "salt, to taste", "pepper", "cumin"]
+    assert [i["src"]["text"] for i in r["items"]] == ["2 slices bread", "4 tbsp peanut butter, smooth", "salt, to taste", "1 tsp pepper", "1 tsp cumin"]
     assert [i["matched"] for i in r["items"]] == [True, False, False, False, False]
     assert r["items"][3]["food"] is None and r["items"][3]["kcal"] is None and r["kcal"] == 180
     # editing the matched row's amount leaves the reference lines alone
     r = a.patch(url, json={"items": [{"food_id": bread["id"], "amount": 4, "unit": "slice"}]}).json()
-    assert [i["src"]["text"] if i["src"] else None for i in r["items"]] == [None, "4 tbsp peanut butter, smooth", "salt, to taste", "pepper", "cumin"]
+    assert [i["src"]["text"] if i["src"] else None for i in r["items"]] == [None, "4 tbsp peanut butter, smooth", "salt, to taste", "1 tsp pepper", "1 tsp cumin"]
     assert r["kcal"] == 360
 
 
 def test_unmatched_rows_change_nothing_about_totals(a):
     full = imported(a, rows=ROWS[:1])
-    part = imported(a, rows=[*ROWS[:1], {"name": "water"}, {"name": "x"}])
+    part = imported(a, rows=[*ROWS[:1], {"name": "water", "amount": 1, "unit": "cup"}, {"name": "x", "amount": 1}])
     bread = food(a)
     for m in (full, part):
         a.patch(f"/api/meals/{m['id']}/items/{m['items'][0]['id']}", json={"food_id": bread["id"], "amount": 2, "unit": "slice"})
@@ -364,7 +365,7 @@ def test_save_without_them_removes_uncounted_rows_and_keep_leaves_them(a):
     d = r.json()
     assert [i["src"]["name"] for i in d["items"]] == ["bread"] and (d["matched"], d["needed"], d["complete"]) == (1, 1, True)
     k = a.get(f"/api/meals/{kept['id']}").json()
-    assert len(k["items"]) == 4 and (k["matched"], k["needed"], k["complete"]) == (1, 3, False)
+    assert len(k["items"]) == 4 and (k["matched"], k["needed"], k["complete"]) == (1, 2, False)
     assert k["totals"] == d["totals"] and k["per_serving"] == d["per_serving"]
     for m in (kept, dropped):
         e = a.post(f"/api/meals/{m['id']}/log", json={"meal": "lunch"}).json()["entries"]

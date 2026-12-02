@@ -7,6 +7,7 @@ import { logStart, recipeAmountText } from './recipeimport.js';
 // How many ingredient lines a recipe has, from the list route (items, else needed plus skipped).
 export function ingredientCount(meal) {
   if (meal && Array.isArray(meal.items)) return meal.items.length;
+  if (meal && meal.item_count != null) return meal.item_count;
   return ((meal && meal.needed) || 0) + ((meal && meal.skipped) || 0);
 }
 
@@ -116,7 +117,10 @@ export function cardMenuItems(meal, photosOn) {
   const m = meal || {};
   const edit = m.can_edit !== false;
   const s = logStart(m);
-  const out = [{ key: 'log', label: 'Log ' + titleWords(recipeAmountText(s.amount, s.unit)) }, { key: 'cooking', label: 'Cooking' }];
+  // Audit 2, list B8: a recipe with nothing matched cannot log, so its menu offers Match Ingredients instead (it opens the recipe)
+  const canLog = !(m.matched != null && m.matched <= 0);
+  const out = [canLog ? { key: 'log', label: 'Log ' + titleWords(recipeAmountText(s.amount, s.unit)) }
+    : edit ? { key: 'match', label: 'Match Ingredients' } : null, { key: 'cooking', label: 'Cooking' }].filter(Boolean);
   if (edit) out.push({ key: 'photo', label: 'Photo' });
   out.push({ key: 'duplicate', label: 'Duplicate' });
   if (edit) out.push({ key: 'delete', label: 'Delete' });

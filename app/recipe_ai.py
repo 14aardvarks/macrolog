@@ -96,7 +96,8 @@ IMPORT_TOOL = {
                     "estimated": {"type": "boolean", "description": "True when you turned a count, package or piece word into a weight or volume"},
                 },
                 "required": ["text", "amount", "unit", "name", "note", "estimated"]}},
-            "confidence": {"type": "string", "description": "One short sentence on how readable the recipe was"},
+            # Audit 2, import B10: only a real problem, so the review shows a note only when it matters.
+            "confidence": {"type": "string", "description": "One short sentence on a problem reading the recipe (cut off, hard to read, amounts missing), or an empty string when it was clear and complete"},
             # Required (an empty list when there is no method): when it was optional, Claude often left it out on long pages. A plain
             # list of text, not a union, so the strict schema's union count is unchanged.
             "steps": {"type": "array", "items": {"type": "string"},
@@ -254,6 +255,20 @@ def convert_row(row: dict, claude_says: bool) -> None:
                    note=_with_wording(row["note"], units.wording(a, u, row["name"])))
 
 
+CLEAR_NOTE = re.compile(r"^\s*(?:the\s+)?(?:recipe|text|page|photos?|list)\s+(?:was|is|were|are)\s+(?:clear|complete|readable|easy)"
+                        r"|^\s*(?:none|no problems?|n/?a|clear(?: and complete)?)\.?\s*$", re.I)
+CUT_OFF_REPLY = "Claude's answer was cut off after {n}. Check the list or read again."
+NO_RECIPE_TEXT = "Claude found no recipe in that text. Check it, or paste just the ingredient list."
+NO_RECIPE_PHOTOS = "Claude found no recipe in those photos. Try clearer photos, or paste the recipe text."
+
+
+def _cut_off(out: dict, recipe: dict, warnings: list[str]) -> None:
+    """Audit 2, import B5: an answer stopped at max_tokens is incomplete, so the review says so first."""
+    if out.pop("stop_reason", None) == "max_tokens":
+        n = len(recipe["ingredients"])
+        warnings.insert(0, CUT_OFF_REPLY.format(n=f"{n} ingredient" + ("" if n == 1 else "s")))
+
+
 def clean_recipe(data: dict) -> tuple[dict, list[str]]:
     """The import tool input as a draft {name, servings, ingredients} the review screen edits. Junk rows are dropped."""
     warnings: list[str] = []
@@ -299,7 +314,7 @@ def clean_recipe(data: dict) -> tuple[dict, list[str]]:
     if not rows:
         warnings.append("Claude found no ingredients. Add them by hand or try a clearer source.")
     note = ai._text(data.get("confidence"))
-    if note:
+    if note and not CLEAR_NOTE.search(note):  # "The recipe was clear and complete." is no warning (audit 2, import B10)
         warnings.append(f"Claude's note: {note}")
     cooked = ai._num(data.get("cooked_g"))  # Claude's cooked weight estimate (issue #77); 0, junk or out of range is none
     cooked = round(cooked, 1) if cooked is not None and 0 < cooked <= core.YIELD_MAX else None
@@ -384,8 +399,11 @@ async def import_text(user: CurrentUser, body: Any = Body(None)):
     note = clean_note(body.get("note"))
     source, key = _key(user["id"])
     out = await ai._ask(user["id"], source, key, import_text_request(text, note), "read the recipe",
-                        "Claude did not return a readable recipe. Check the text, or add the ingredients by hand.", IMPORT_TOOL_NAME)
+                        "Claude did not return a readable recipe. Check the text, or add the ingredients by hand.", IMPORT_TOOL_NAME, stop=True)
     recipe, warnings = clean_recipe(out.pop("data"))
+    if not recipe["ingredients"]:  # audit 2, import B6: say so on the input instead of opening an empty review
+        raise HTTPException(422, NO_RECIPE_TEXT)
+    _cut_off(out, recipe, warnings)
     return {"recipe": recipe, "warnings": warnings, **out}
 
 
@@ -398,8 +416,11 @@ async def import_photos(user: CurrentUser, images: list[UploadFile] = File(defau
     source, key = _key(user["id"])
     photos = await ai.read_images(images, "the recipe")
     out = await ai._ask(user["id"], source, key, import_photo_request(photos, note), "read the recipe",
-                        "Claude did not return a readable recipe. Try a clearer photo, or add the ingredients by hand.", IMPORT_TOOL_NAME)
+                        "Claude did not return a readable recipe. Try a clearer photo, or add the ingredients by hand.", IMPORT_TOOL_NAME, stop=True)
     recipe, warnings = clean_recipe(out.pop("data"))
+    if not recipe["ingredients"]:
+        raise HTTPException(422, NO_RECIPE_PHOTOS)
+    _cut_off(out, recipe, warnings)
     return {"recipe": recipe, "warnings": warnings, **out}
 
 
@@ -495,13 +516,15 @@ async def import_url(user: CurrentUser, body: Any = Body(None)):
     if not isinstance(body, dict) or set(body) - {"url", "note"}:
         raise HTTPException(400, "Send {\"url\": \"https://...\", \"note\": \"...\"} (note optional)")
     url = core.clean_source_url(body.get("url"))
+    if len(url) > WEB_FETCH_URL_MAX:  # audit 2, import B8: the fetch tool would refuse it after the request was paid for
+        raise HTTPException(422, FETCH_ERRORS["url_too_long"][1])
     note = clean_note(body.get("note"))
     ai.require_feature("recipe")  # both switches answer 403 before the key, the cap or any request
     ai.require_feature("recipe_url")
     source, key = _key(user["id"])
     out = await ai._ask(user["id"], source, key, import_url_request(url, note), "read the recipe page",
                         "Claude did not return a readable recipe from that page. Paste the recipe text instead.", IMPORT_TOOL_NAME,
-                        inspect=fetch_outcome)
+                        inspect=fetch_outcome, stop=True)
     fetch = out.pop("inspected")
     data = out.pop("data")
     if not fetch["fetched"]:
@@ -513,6 +536,7 @@ async def import_url(user: CurrentUser, body: Any = Body(None)):
         raise HTTPException(413, TOO_LARGE_EMPTY) if cut else HTTPException(422, NO_RECIPE)
     if cut:
         warnings.insert(0, CUT_OFF_WARNING)
+    _cut_off(out, recipe, warnings)
     recipe["source_url"] = url
     return {"recipe": recipe, "warnings": warnings, **out}
 
@@ -537,7 +561,8 @@ def previous_matches(user_id: int, names, exclude_meal: Optional[int] = None, so
         return {}
     sql = ("SELECT f.*, mi.src_name AS _name, mi.meal_id AS _meal, mi.id AS _item FROM meal_items mi "
            "JOIN meals m ON m.id=mi.meal_id JOIN foods f ON f.id=mi.food_id "
-           "WHERE (m.user_id=? OR m.shared=1) AND m.deleted_at IS NULL AND mi.skipped=0 AND mi.src_name IS NOT NULL AND mi.meal_id<>? AND " + core.VISIBLE)
+           "WHERE (m.user_id=? OR m.shared=1) AND m.deleted_at IS NULL AND mi.skipped=0 AND mi.needs_check=0 AND mi.src_name IS NOT NULL "
+           "AND mi.meal_id<>? AND " + core.VISIBLE)
     params: list = [user_id, exclude_meal if exclude_meal is not None else -1, user_id]
     if source != "all":
         sql, params = sql + " AND f.source=?", [*params, source]
@@ -556,6 +581,15 @@ def previous_matches(user_id: int, names, exclude_meal: Optional[int] = None, so
     return {k: core.food_dict(hit[3]) for k, hit in best.items()}
 
 
+def previous_words(user_id: int, food_id: int, k: str) -> set:
+    """Every earlier form (diced, crushed, whole; ingredients.form_words) this user's visible recipes matched to food_id for the ingredient key k."""
+    with db.conn() as c:
+        rows = c.execute("SELECT mi.src_name FROM meal_items mi JOIN meals m ON m.id=mi.meal_id WHERE mi.food_id=? AND mi.skipped=0 "
+                         "AND mi.needs_check=0 AND mi.src_name IS NOT NULL AND (m.user_id=? OR m.shared=1) AND m.deleted_at IS NULL",
+                         (food_id, user_id)).fetchall()
+    return {ingredients.form_words(r[0]) for r in rows if ingredients.key(r[0]) == k}
+
+
 def previous_for(prev: dict, it) -> Optional[dict]:
     """The earlier match for one imported row, or None."""
     k = ingredients.key(it["src_name"] or it["src_text"])
@@ -570,13 +604,14 @@ def local_candidates(query: str, per: int = CANDIDATES_PER_SOURCE, source: str =
     where, params = core.like_filter(query)
     if source != "all":
         where, params = f"{where} AND f.source=?", [*params, source]
-    order = "length(f.name), f.name"
-    if user_id is not None:
-        order = ("CASE WHEN f.created_by=? THEN 0 WHEN f.id IN (SELECT food_id FROM last_used WHERE user_id=?) THEN 1 ELSE 2 END, " + order)
+    rank = "CASE WHEN f.created_by=? THEN 0 WHEN f.id IN (SELECT food_id FROM last_used WHERE user_id=?) THEN 1 ELSE 2 END" if user_id is not None else "0"
     with db.conn() as c:
-        rows = c.execute(f"SELECT f.* FROM foods f WHERE {where} ORDER BY {order} LIMIT ?",
-                         [*params, *([user_id, user_id] if user_id is not None else []), per]).fetchall()
-    return [core.food_dict(r) for r in rows]
+        rows = c.execute(f"SELECT f.*, {rank} AS own_rank FROM foods f WHERE {where} ORDER BY own_rank, length(f.name), f.name LIMIT ?",
+                         [*([user_id, user_id] if user_id is not None else []), *params, per * 10]).fetchall()
+    # Audit 2, match B6: ranked by whole words, so Claude never gets three butters for "salt"
+    rows = [r for r in rows if name_score(query, r["name"]) is not None]
+    rows.sort(key=lambda r: (r["own_rank"], tuple(-x for x in name_score(query, r["name"])), len(r["name"]), r["name"]))
+    return [core.food_dict(r) for r in rows[:per]]
 
 
 async def find_candidates(query: str, gate: asyncio.Semaphore, per: int = CANDIDATES_PER_SOURCE, source: str = "all",
@@ -931,33 +966,85 @@ def _overlap(q: frozenset, n: frozenset):
     return None if cls is None else (cls, round(0.6 * cov + 0.4 * prec, 4))
 
 
+# Audit 2, match P2a: the part of a USDA name before its first comma is the same food only when the rest only says how plain it is.
+# "Butter, salted" and "Tomatoes, raw" are a butter and a tomato; "Sugars, brown", "Rice, white, cooked" and "Lentils, boiled" are not.
+NEUTRAL_WORDS = frozenset({"raw", "fresh", "whole", "table", "granulated", "regular", "enriched", "bleached", "unbleached", "all", "purpose",
+                           "plain", "salted", "nf", "nfs", "ns", "generic", "commercial", "uncooked", "dry", "dried", "large", "medium", "small"})
+# Audit 2, match P2d: a state the line does not name (cooked, canned, a drink) loses a tie to the plainer food.
+STATE_WORDS = frozenset({"cooked", "boiled", "canned", "sweetened", "beverage", "drink", "prepared", "fried", "roasted", "baked",
+                         "flavored", "frozen", "instant", "mix", "reduced", "light", "lite", "fat", "free", "low", "steamed", "microwaved"})
+# Audit 2, match P2c: names that are liquids, where 1 g per ml is close enough.
+LIQUID_WORDS = frozenset({"water", "milk", "oil", "juice", "broth", "stock", "vinegar", "wine", "beer", "cream", "syrup", "sauce", "coffee",
+                          "tea", "soda", "drink", "beverage", "soup", "liqueur", "rum", "vodka", "whiskey", "extract", "buttermilk", "kefir"})
+
+
 def name_score(query: str, name: str):
     """(class, score) of a food name for an ingredient name, or None when it is not a candidate. class 2 is the same words,
     1 holds every query word, 0 at least half of them. The name before its first comma counts too, so USDA's "Butter, salted"
-    is a Butter. "butter" scores 2 for "Butter" and 1 for "Peanut butter", so the plain food wins."""
+    is a Butter, but only when the rest of the name is plain (NEUTRAL_WORDS): "Sugars, brown" is class 1 for sugar.
+    "butter" scores 2 for "Butter" and 1 for "Peanut butter", so the plain food wins."""
     q = _words(query)
     if not q:
         return None
     core = ingredients.core_words(query)  # "garlic cloves" (an older import that kept the unit in the name) is garlic too
-    found = [_overlap(qq, _words(n)) for qq in {q, core} for n in ([name, name.split(",")[0]] if "," in name else [name])]
+    found = []
+    head, _, rest = name.partition(",")
+    plain_rest = not (_words(rest) - NEUTRAL_WORDS - q - core)
+    for qq in {q, core}:
+        found.append(_overlap(qq, _words(name)))
+        if rest:
+            x = _overlap(qq, _words(head))
+            if x and x[0] == 2 and not plain_rest:
+                x = (1, x[1])
+            found.append(x)
     return max((x for x in found if x), default=None)
+
+
+def kcal_per_g(food: dict) -> Optional[float]:
+    """Calories per gram (or per ml) of a food's label serving, or None when the label gives neither."""
+    try:
+        k = float(food.get("kcal") or 0)
+        g = food.get("serving_g") or food.get("serving_ml")
+        return k / float(g) if g and float(g) > 0 else None
+    except (TypeError, ValueError):
+        return None
+
+
+def state_penalty(query: str, name: str) -> int:
+    """How many state words (cooked, canned, a drink) the food name has that the line does not."""
+    return len((_words(name) & STATE_WORDS) - _words(query))
 
 
 def pick_best(query: str, found: list[tuple[dict, bool]]):
     """The best food for an ingredient from [(food, is_own)] in source order, or None. Order of preference: closer name match
-    first (same words, then all of them, then half), then the user's own foods, then the higher overlap score, then the shorter
-    name (before any comma), then the earlier one (the user's lists, foods on this server, USDA, Open Food Facts).
-    Issue #58 kept this order: an own food wins among names that match equally well, but a database food with the same name still
-    beats an own food that only contains the word (Peanut Butter never matches butter)."""
+    first (same words, then all of them, then half), then the user's own foods, then the plainer state (no cooked, canned or drink
+    the line does not say), then the higher overlap score, then the shorter name (before any comma), then the earlier one (the
+    user's lists, foods on this server, USDA, Open Food Facts). Returns (food, own, class, agree): agree is False when another food
+    with an equally close name has very different calories per gram (more than 1.5 times), so the pick is not safe to accept alone
+    (audit 2, match P2b: two products both named Coconut Milk, a drink and the canned one)."""
     best, best_key = None, None
+    scored = []
     for i, (food, own) in enumerate(found):
         sc = name_score(query, food.get("name") or "")
         if sc is None:
             continue
-        key = (sc[0], own, sc[1], -len(food["name"].split(",")[0]), -i)
+        scored.append((food, sc[0]))
+        key = (sc[0], own, -state_penalty(query, food.get("name") or ""), sc[1], -len(food["name"].split(",")[0]), -i)
         if best_key is None or key > best_key:
             best, best_key = (food, own), key
-    return (*best, best_key[0]) if best else None
+    if not best:
+        return None
+    agree = True
+    mine = kcal_per_g(best[0])
+    if mine is not None:
+        for food, cls in scored:
+            other = kcal_per_g(food)
+            if cls == best_key[0] and other is not None and food is not best[0]:
+                lo, hi = sorted((mine, other))
+                if hi > 0 and (lo <= 0 or hi / lo > 1.5):
+                    agree = False
+                    break
+    return (*best, best_key[0], agree)
 
 
 def own_foods(user_id: int, source: str = "all") -> list[dict]:
@@ -972,8 +1059,12 @@ def own_foods(user_id: int, source: str = "all") -> list[dict]:
         return [core.food_dict(r) for r in c.execute(sql + " ORDER BY f.name", params)]
 
 
-async def search_proposal(it, food: Optional[dict], own: bool = False, cls: int = 0, skipped: bool = False, previous: bool = False,
-                          user_id: Optional[int] = None, usda: Optional[dict] = None) -> dict:
+def is_liquid(name: str) -> bool:
+    return bool(_words(name) & LIQUID_WORDS)
+
+
+async def search_proposal(it, food: Optional[dict], own: bool = False, cls: int = 0, agree: bool = True, skipped: bool = False,
+                          previous: bool = False, user_id: Optional[int] = None, usda: Optional[dict] = None, same_words: bool = True) -> dict:
     """A pending proposal for one row, shaped like Claude's (kind candidate or none), with method search. No estimates."""
     out = {"item_id": it["id"], "kind": "none", "food": None, "amount": None, "unit": None, "check": False, "check_reason": None, "grams": None,
            "note": "No match found.", "warnings": [], "preview": None, "method": "search", "weight_source": None, "weight_note": None,
@@ -995,9 +1086,16 @@ async def search_proposal(it, food: Optional[dict], own: bool = False, cls: int 
                check_reason=reason,
                preview=core.macros(food, amount, unit),
                note=PREVIOUS_NOTE if previous else ("Same name in " if cls == 2 else "Closest name in ") + where,
-               confident=previous or cls == 2)  # Match With Claude accepts these on its own: an earlier recipe's food, or the same name
+               # Match accepts these on its own: an earlier recipe's food for the same wording, or the same name that every equally
+               # close candidate agrees with (audit 2, match P2 and P8)
+               confident=(previous and same_words) or (not previous and cls == 2 and agree))
     out["estimated"] = not check and out["preview"]["estimated"]
     out["estimate_source"] = core.estimate_word(units.estimate_source(food, unit)) if out["estimated"] else None
+    if out["confident"] and out["estimate_source"] == "guess" and not is_liquid(food.get("name") or ""):
+        out["confident"] = False  # audit 2, match P2c: a cup of a powder at 1 g per ml is a guess (With Claude asks Claude for the density)
+        out["note"] = "Cup to grams is a guess. Enter grams or tap Accept."
+    elif not out["confident"] and not previous and cls == 2 and not agree:
+        out["note"] = "Foods with this name differ a lot. Check it or tap Accept."
     weight_fields(out)
     out["weight_grams"] = None if check else units.line_grams(food, amount, unit)
     estimate_fields(out, it)
@@ -1053,7 +1151,9 @@ async def match_search(meal_id: int, user: CurrentUser, body: Any = Body(None)):
     for it in items:
         before = previous_for(prev, it)  # an earlier recipe's match for this ingredient comes first
         if before is not None:
-            out.append(await search_proposal(it, before, True, 2, previous=True, user_id=user["id"], usda=usda))
+            text = it["src_name"] or it["src_text"]
+            same = ingredients.form_words(text) in previous_words(user["id"], before["id"], ingredients.key(text))
+            out.append(await search_proposal(it, before, True, 2, previous=True, user_id=user["id"], usda=usda, same_words=same))
         else:
             out.append(await search_proposal(it, *((await tasks[item_query(it)]) or (None,)), skipped=item_query(it) in usda["skipped"],
                                              user_id=user["id"], usda=usda))

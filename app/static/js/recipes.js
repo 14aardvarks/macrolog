@@ -3,49 +3,96 @@
 import { api } from './api.js';
 import { toast } from './toast.js';
 import { h, clear, field, message, show, select } from './dom.js';
-import { MEALS, MEAL_LABELS, fmtNum, fmtAmount, servingText, pageOf, PAGE_SIZE, stepsCheck, amountMemo, SAVED_FILTER_LABELS, filterSavedItems,
+import { MEALS, MEAL_LABELS, fmtNum, fmtAmount, servingText, pageOf, PAGE_SIZE, stepsCheck, amountMemo, parseAmount, SAVED_FILTER_LABELS, filterSavedItems,
   RECIPE_SORTS, RECIPE_SORT_LABELS, sortRecipes, sentence, RECIPE_OWNERS, RECIPE_OWNER_LABELS, recipeOwner, filterRecipeOwner, ownerText,
   ownerEmptyText, sharingInUse, recipeTagFilters } from './util.js';
-import { recipeListSub, notCounted, notCountedText, perServingText, tagsText, portionUnits, portionFraction, portionAmount, yieldText, cookedLine, cookedTag, logStart } from './recipeimport.js';
+import { recipeListSub, notCounted, notCountedText, tagsText, portionUnits, portionFraction, portionAmount, yieldText, cookedTag, cookedOf, logStart,
+  portionInput, portionLine, recipeTotalsText } from './recipeimport.js';
 import { servingSizeEditor } from './servingsize.js';
 import { ingredientSection } from './ingrows.js';
 import { sourceNode } from './recipeflow.js';
 import { chips, deleteRecipe } from './saved.js';
-import { stepsList, stepsEditor } from './steps.js';
+import { stepsList } from './steps.js';
 import { deletedHint, deletedTitle, daysLeftText, restoredText, purgedText, sortDeleted, withoutDeleted, PHOTO_REMOVED, FOREVER_LABEL, FOREVER_AGAIN, FOREVER_ARM_MS, foreverAria } from './trash.js';
-import { loadPhotoConfig, photosOn, recipeImage, photoHero, photoChooser } from './photo.js';
+import { loadPhotoConfig, photosOn, recipeImage, photoHero, photoChooser, choosePhoto } from './photo.js';
 import { showPhotoPrompt } from './photoprompt.js';
 import { summaryParts, cardChips, cardLabel, cardGridClass, cardMenuItems, menuLabel, loggedText } from './recipecards.js';
 import { menuButton } from './menu.js';
 
-// Steps with Edit Steps: the editor works on a copy, Save Steps sends it (PATCH steps), Cancel drops it.
+// Steps edited in place (audit 2, screen P10): tap a step to edit it, Enter adds the next step below, leaving a step saves it ("Steps
+// saved." with Undo). Up, Down and Remove sit under the step being edited. Add Step adds one at the end. An emptied step goes away.
 function stepsSection(meal) {
-  const box = h('div');
+  const list = h('ol', { class: 'steps-list steps-live' });
   const status = h('div', { 'aria-live': 'polite' });
-  function view(focusEdit) {
-    const edit = h('button', { class: 'btn', type: 'button', onclick: editMode }, meal.steps.length ? 'Edit Steps' : 'Add Steps');
-    show(box, h('div', null, stepsList(meal.steps), edit));
-    if (focusEdit) edit.focus();
+  let busy = false;
+  async function save(steps, focusAt) {
+    const r = stepsCheck(steps);
+    if (r.error) { show(status, message(r.error, 'error')); return false; }
+    const before = meal.steps.slice();
+    if (JSON.stringify(before) === JSON.stringify(r.steps)) { paint(focusAt); return true; }
+    busy = true;
+    try {
+      meal.steps = (await api.patchMeal(meal.id, { steps: r.steps })).steps;
+      show(status, null);
+      toast('Steps saved.', { undo: async () => { meal.steps = (await api.patchMeal(meal.id, { steps: before })).steps; paint(); return 'Steps put back'; } });
+      paint(focusAt);
+      return true;
+    } catch (e) { show(status, message(e.message, 'error')); return false; } finally { busy = false; }
   }
-  function editMode() {
-    const draft = { steps: meal.steps.slice() };
-    if (!draft.steps.length) draft.steps.push('');
-    const save = h('button', { class: 'btn primary', type: 'button', onclick: async () => {
-      const r = stepsCheck(draft.steps);
-      if (r.error) { show(status, message(r.error, 'error')); return; }
-      save.disabled = true;
-      try { meal.steps = (await api.patchMeal(meal.id, { steps: r.steps })).steps; show(status, null); toast('Steps saved.'); view(true); } catch (e) {
-        save.disabled = false;
-        show(status, message(e.message, 'error'));
-      }
-    } }, 'Save Steps');
-    show(box, h('div', null, stepsEditor(draft), h('div', { class: 'row wrap' }, save,
-      h('button', { class: 'btn ghost', type: 'button', onclick: () => { show(status, null); view(true); } }, 'Cancel'))));
-    const first = box.querySelector('textarea');
-    if (first) first.focus();
+  // editAt: the step to open for editing; insert: a new empty step goes in at editAt first.
+  function paint(focusAt, editAt, insert) {
+    clear(list);
+    const steps = editAt != null ? meal.steps.slice() : meal.steps;
+    if (editAt != null && (insert || editAt >= steps.length)) steps.splice(editAt, 0, '');
+    steps.forEach((text, i) => {
+      if (i === editAt) { list.appendChild(editRow(steps, i)); return; }
+      list.appendChild(h('li', { class: 'step-live' }, h('button', { class: 'step-btn', type: 'button', 'aria-label': 'Edit step ' + (i + 1) + ', ' + text,
+        onclick: () => paint(null, i) }, text)));
+    });
+    if (!steps.length) list.appendChild(h('li', { class: 'sub step-none' }, 'No steps yet.'));
+    const f = editAt != null ? list.querySelector('textarea') : focusAt != null ? list.querySelectorAll('.step-btn')[focusAt] : null;
+    if (f) { f.focus(); if (f.setSelectionRange) f.setSelectionRange(f.value.length, f.value.length); }
   }
-  view(false);
-  return h('div', null, box, status);
+  function editRow(steps, i) {
+    const area = h('textarea', { rows: '2', maxlength: '1000', autocomplete: 'off', class: 'step-text', 'aria-label': 'Step ' + (i + 1) });
+    area.value = steps[i];
+    let done = false;
+    const commit = async (next) => {
+      if (done || busy) return;
+      done = true;
+      const out = steps.slice();
+      out[i] = area.value;
+      const kept = out.filter((x) => String(x).trim());
+      const at = kept.length ? Math.min(i, kept.length - 1) : null;
+      const ok = await save(kept, next ? null : at);
+      if (ok && next) paint(null, out.slice(0, i + 1).filter((x) => String(x).trim()).length, true);  // a new empty step right below
+      else if (!ok) done = false;
+    };
+    const move = (dir) => async () => {
+      const j = i + dir;
+      if (j < 0 || j >= steps.length) return;
+      const out = steps.slice();
+      out[i] = area.value;
+      [out[i], out[j]] = [out[j], out[i]];
+      done = true;
+      if (await save(out.filter((x) => String(x).trim()))) paint(null, j);
+    };
+    area.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); commit(true); }
+      else if (e.key === 'Escape') { e.preventDefault(); done = true; paint(meal.steps.length ? Math.min(i, meal.steps.length - 1) : null); }
+    });
+    const li = h('li', { class: 'step-live editing' }, area,
+      h('div', { class: 'row step-tools' },
+        h('button', { class: 'btn small', type: 'button', 'aria-label': 'Move step ' + (i + 1) + ' up', disabled: i === 0, onclick: move(-1) }, 'Up'),
+        h('button', { class: 'btn small', type: 'button', 'aria-label': 'Move step ' + (i + 1) + ' down', disabled: i >= steps.length - 1, onclick: move(1) }, 'Down'),
+        h('button', { class: 'btn small ghost', type: 'button', 'aria-label': 'Remove step ' + (i + 1), onclick: () => { area.value = ''; commit(false); } }, 'Remove'),
+        h('button', { class: 'btn small', type: 'button', onclick: () => commit(false) }, 'Done')));
+    li.addEventListener('focusout', (e) => { if (!li.contains(e.relatedTarget)) setTimeout(() => { if (!li.contains(document.activeElement)) commit(false); }, 0); });
+    return li;
+  }
+  const add = h('button', { class: 'btn', type: 'button', onclick: () => paint(null, meal.steps.length) }, 'Add Step');
+  paint();
+  return h('div', null, list, add, status);
 }
 
 // One recipe card: the photo or placeholder on the left, the title, the summary and the chips on the right, the whole card
@@ -65,20 +112,25 @@ function recipeCard(m, open, act) {
 }
 
 // The chosen meal filter and sort stay for the session (this module lives as long as the page); the search text does not.
-const listView = { meal: 'all', sort: 'recent', deletedOpen: false };
+// Audit 2 (list B6): the owner filter starts at All Recipes every visit, so shared recipes are never hidden behind Mine.
+const listView = { meal: 'all', sort: 'recent', deletedOpen: false, owner: 'all' };
 
 // "Logged 1 serving of Pancakes to Lunch" with Undo on the shared toast, after a one tap log (card menu) or Log on the recipe
 // screen. Undo removes that recipe log (DELETE /api/entry-groups/{id}); again() repaints after it. A recipe with no photo may ask
 // for one instead (once per recipe, decided by the server).
+// Audit 2 (screen B2, list B4): every log ends with Undo. The once per recipe photo question rides on the same toast as Add Photo.
 export function loggedToast(rec, logged, meal, again) {
-  if (logged && logged.photo_prompt && showPhotoPrompt(rec)) return;
   const g = logged && logged.group;
-  if (!g) return;
+  if (!g) { if (logged && logged.photo_prompt) showPhotoPrompt(rec); return; }
+  const photo = logged.photo_prompt && photosOn() ? { label: 'Add Photo', run: async (say) => {
+    const saved = await choosePhoto({ id: rec.id, name: rec.name, photo: null }, 'meal', say, true);
+    return saved ? 'Photo saved.' : '';
+  } } : null;
   toast(loggedText(rec.name, g.amount, g.unit, meal), { undo: async () => {
     await api.deleteGroup(g.group_id);
     if (again) await again();
     return 'Removed the log of ' + rec.name;
-  } });
+  }, ...(photo ? { action: photo } : {}) });
 }
 
 // ctx: { go, back, importRecipe(), defaultMeal(), display, saveDisplay(patch), repaint() }
@@ -86,9 +138,9 @@ export function loggedToast(rec, logged, meal, again) {
 // Meal (only the tags in use) and Sort. The owner select (Mine, Shared With Me, All, the Display setting recipe_owner) only shows once
 // someone shares a recipe.
 export async function renderRecipes(root, ctx) {
-  const [list, trash] = await Promise.all([api.meals('all'), api.deletedMeals().catch(() => ({ meals: [] })), loadPhotoConfig()]);
+  const [list, trash] = await Promise.all([api.mealList(), api.deletedMeals().catch(() => ({ meals: [] })), loadPhotoConfig()]);
   let all = list.meals;
-  let owner = recipeOwner(ctx.display && ctx.display.recipe_owner);
+  let owner = recipeOwner(listView.owner);
   const listBox = h('div');
   let shown = PAGE_SIZE;
   let query = '';
@@ -108,7 +160,22 @@ export async function renderRecipes(root, ctx) {
         menuBtn(m);
       } else if (key === 'cooking') await ctx.go('cooking', { mealId: m.id });
       else if (key === 'duplicate') { const d = await api.duplicateMeal(m.id); await ctx.go('recipeview', { mealId: d.id }); }
-      else if (key === 'delete') { if (await deleteRecipe(m, () => ctx.repaint())) await ctx.repaint(); else card.querySelector('.card-menu-btn').focus(); }
+      else if (key === 'match') await ctx.go('recipeview', { mealId: m.id, focus: 'ingredients' });
+      else if (key === 'delete') {  // audit 2 (list B5): only that card goes, the list keeps its place; Undo puts it back where it was
+        const at = all.indexOf(m);
+        const next = card.nextElementSibling || card.previousElementSibling;
+        if (!(await deleteRecipe(m, async () => {
+          if (!all.includes(m)) all.splice(Math.min(at, all.length), 0, m);
+          paintFilters();
+          paint();
+          menuBtn(m);
+        }))) { card.querySelector('.card-menu-btn').focus(); return; }
+        all = all.filter((x) => x !== m);
+        card.remove();
+        const b = next && next.querySelector('.card-menu-btn');
+        if (b) b.focus(); else q.focus();
+        if (!all.length) paint();
+      }
       else if (key === 'photo') {
         const text = await photoChooser(m, (t) => show(status, message(t)), () => paint());
         if (text) { show(status, null); if (text !== PHOTO_REMOVED) toast(text); paint(); }
@@ -134,10 +201,7 @@ export async function renderRecipes(root, ctx) {
   }
   mealSel.addEventListener('change', () => { listView.meal = mealSel.value; shown = PAGE_SIZE; paint(); });
   sortSel.addEventListener('change', () => { listView.sort = sortSel.value; shown = PAGE_SIZE; paint(); });
-  ownerSel.addEventListener('change', () => {
-    owner = ownerSel.value; shown = PAGE_SIZE; paintFilters(); paint();
-    if (ctx.saveDisplay) ctx.saveDisplay({ recipe_owner: owner }).catch(() => {});
-  });
+  ownerSel.addEventListener('change', () => { owner = ownerSel.value; listView.owner = owner; shown = PAGE_SIZE; paintFilters(); paint(); });
   q.addEventListener('input', () => { query = q.value; shown = PAGE_SIZE; paint(); });
   function paint() {
     clear(listBox);
@@ -152,7 +216,7 @@ export async function renderRecipes(root, ctx) {
   }
   paintFilters();
   paint();
-  const deleted = recentlyDeleted(trash, async () => { all = (await api.meals('all')).meals; paintFilters(); paint(); });
+  const deleted = recentlyDeleted(trash, async () => { all = (await api.mealList()).meals; paintFilters(); paint(); });
   root.appendChild(h('section', { class: 'screen recipes wide' }, h('h1', null, 'Recipes'),
     h('div', { class: 'row wrap recipes-actions' },
       h('button', { class: 'btn primary', type: 'button', onclick: ctx.importRecipe }, 'Add Recipe')),
@@ -242,61 +306,78 @@ export async function renderRecipeView(root, params, ctx) {
   const status = h('div', { 'aria-live': 'polite' });
   const mealSel = select([{ value: 'none', label: MEAL_LABELS.none }, ...MEALS.map((m) => ({ value: m, label: MEAL_LABELS[m] }))],
     ctx.defaultMeal(), { 'aria-label': 'Meal' });
-  // Logging starts where the server says (issue #77): the last log of this recipe, else grams, else 1 serving.
+  // Logging starts where the server says: my last log of this recipe, else 1 serving.
   const start = logStart(meal);
   const memo = amountMemo(start.amount, start.unit);
-  const amount = field('Amount', { inputmode: 'decimal', autocomplete: 'off', value: memo.shown() });
+  const amount = field('Amount', { inputmode: 'text', autocomplete: 'off', value: memo.shown(), 'aria-describedby': 'portion-line' });
   let units = portionUnits(meal);
   const unitSel = select(units.map((u) => ({ value: u.unit, label: u.label })), start.unit, { 'aria-label': 'Amount unit' });
   let lastUnit = start.unit;
-  // "68 g of about 600 g" with the Estimated or You Set It tag: what logging by weight divides by.
-  const gramsText = h('span', { class: 'sub' });
-  const gramsTag = h('span', { class: 'cooked-tag' });
-  const gramsLine = h('p', { class: 'cooked-line', 'aria-live': 'polite' }, gramsText, gramsTag);
+  // Audit 2 (screen P5): the Amount box reads "50%", "68 g" or "1/2"; a unit typed after the number picks it in Of the recipe.
+  const readBox = () => {
+    const pi = portionInput(amount.input.value, units);
+    if (pi && pi.unit) return { amount: pi.amount, unit: pi.unit };
+    const v = memo.read(amount.input.value);
+    return { amount: typeof v === 'number' ? v : pi ? pi.amount : v, unit: unitSel.value };
+  };
+  // Audit 2 (screen P4): what the portion is worth before Log, live: "68 g of about 600 g · 171 kcal, 26 g carbs, 6 g protein, 5 g fat".
+  const portionText = h('span', { id: 'portion-line' });
+  const portion = h('p', { class: 'cooked-line portion-line', 'aria-live': 'polite' }, portionText);  // Cooked weight has its own line and tag
   function paintGrams() {
-    const v = memo.value(amount.input.value);
-    const text = cookedLine(meal, v, unitSel.value);
-    gramsText.textContent = text;
-    gramsTag.textContent = cookedTag(meal);
-    gramsTag.classList.toggle('cooked-set', !!(meal.cooked && meal.cooked.set));
-    gramsLine.hidden = !text;
+    const r = readBox();
+    if (r.unit !== unitSel.value) { unitSel.value = r.unit; lastUnit = r.unit; }
+    portionText.textContent = portionLine(meal, r.amount, r.unit, (v) => fmtNum(v, 0));
+    portion.hidden = !portionText.textContent;
   }
   amount.input.addEventListener('input', paintGrams);
 
-  // The header line: "[4] servings, 2 cup in all · Breakfast" (tags only when there are some). The servings box saves on change (no Save button).
+  // The header line: "[4] servings · 1512 kcal in all · 378 per serving", then the yield and tags. The servings box saves on change.
   const servingsMemo = amountMemo();
   const servingsBox = h('input', { type: 'text', class: 'servings-in', inputmode: 'decimal', autocomplete: 'off', size: '3', 'aria-label': 'Servings',
     value: servingsMemo.keep(meal.servings, fmtAmount(meal.servings)) });
   const servingsWord = h('span');
   const headRest = h('span');
   const paintHeadLine = () => {
-    servingsWord.textContent = meal.servings === 1 ? ' serving' : ' servings';
-    headRest.textContent = (meal.yield ? ', ' + yieldText(meal.yield) + ' in all' : '') + ((meal.meals || []).length ? ' · ' + tagsText(meal.meals) : '');
+    servingsWord.textContent = recipeTotalsText(meal, (v) => fmtNum(v, 0));
+    const volume = meal.yield && !['g', 'kg', 'oz', 'lb'].includes(meal.yield.unit);  // a weight shows on the Cooked weight line
+    headRest.textContent = (volume ? ' · ' + yieldText(meal.yield) + ' in all' : '') + ((meal.meals || []).length ? ' · ' + tagsText(meal.meals) : '');
   };
   const headStatus = h('div', { 'aria-live': 'polite' });
-  servingsBox.addEventListener('change', async () => {
+  // Audit 2 (screen B3, B5): "1 1/2" and "2,5" work like every other amount box; a bad value goes back to the saved number without
+  // pulling focus back; Log, Cooking and the More actions wait for a save still on its way.
+  let pending = Promise.resolve();
+  servingsBox.addEventListener('change', () => {
     const v = servingsMemo.read(servingsBox.value);
-    const n = typeof v === 'number' ? v : Number(String(v).trim());
-    if (!(n > 0) || n > 1000) { show(headStatus, message('Servings must be a number above zero.', 'error')); servingsBox.focus(); return; }
-    if (Math.abs(n - meal.servings) < 1e-9) { show(headStatus, null); return; }
-    try {
-      sizeSaved(await api.patchMeal(meal.id, { servings: n }));
+    const n = typeof v === 'number' ? v : parseAmount(String(v).replace(',', '.'));
+    if (n == null || !(n > 0) || n > 1000) {
       servingsBox.value = servingsMemo.keep(meal.servings, fmtAmount(meal.servings));
-      show(headStatus, null);
-      toast('Servings saved.');
-    } catch (e) { show(headStatus, message(e.message, 'error')); }
+      show(headStatus, message('Servings must be a number above zero, so it stays at ' + fmtAmount(meal.servings) + '.', 'error'));
+      return;
+    }
+    if (Math.abs(n - meal.servings) < 1e-9) { show(headStatus, null); return; }
+    pending = (async () => {
+      try {
+        sizeSaved(await api.patchMeal(meal.id, { servings: n }));
+        servingsBox.value = servingsMemo.keep(meal.servings, fmtAmount(meal.servings));
+        show(headStatus, null);
+        toast('Servings saved.');
+      } catch (e) { show(headStatus, message(e.message, 'error')); }
+    })();
   });
   servingsBox.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); servingsBox.blur(); } });
+  const settled = async () => { if (document.activeElement === servingsBox) servingsBox.blur(); await pending; };
   const sub = h('p', { class: 'sub recipe-head-line' },
     edit ? servingsBox : h('span', null, servingText(meal.servings)), servingsWord, headRest);
   paintHeadLine();
-  const perText = () => 'Each serving ' + perServingText(meal, (v) => fmtNum(v, 0)) + '.' + (meal.complete ? '' : ' ' + sentence('Only matched ingredients count'));
-  const per = h('p', { class: 'sub per-line', 'aria-live': 'polite' }, perText());
   const uncounted = h('p', { class: 'sub not-counted' });
-  const paintUncounted = () => { uncounted.textContent = notCounted(meal) ? notCountedText(notCounted(meal)) : ''; uncounted.hidden = !notCounted(meal); };
+  const paintUncounted = () => {
+    const n = notCounted(meal);
+    uncounted.textContent = n ? notCountedText(n) + ' ' + sentence('Only matched ingredients count') : '';
+    uncounted.hidden = !n;
+  };
   paintUncounted();
   let size = null;  // the Cooked Weight editor, made below once the ingredients are
-  // After a servings, cooked weight or ingredient change: the units, the header and the per serving line follow, without a repaint.
+  // After a servings, cooked weight or ingredient change: the units, the header and the portion line follow, without a repaint.
   function sizeSaved(m) {
     Object.assign(meal, m);
     units = portionUnits(meal);
@@ -307,24 +388,27 @@ export async function renderRecipeView(root, params, ctx) {
     unitSel.value = keep;
     lastUnit = keep;
     paintHeadLine();
-    per.textContent = perText();
     paintGrams();
+    paintCooked();
     if (size && m !== size.meal) size.update(meal);  // the estimate in Cooked Weight follows the ingredients
   }
   unitSel.addEventListener('change', () => {  // keep the same share of the recipe in the new unit when the amount reads
-    const from = portionFraction(meal, memo.read(amount.input.value), lastUnit);
+    const r = readBox();
+    const from = portionFraction(meal, r.amount, r.unit === unitSel.value ? r.unit : lastUnit);
     if (!from.error) amount.input.value = memo.set(portionAmount(meal, from.fraction, unitSel.value), unitSel.value);
     lastUnit = unitSel.value;
     paintGrams();
   });
   const chosenMeal = () => (mealSel.value === 'none' ? null : mealSel.value);
   const logBtn = h('button', { class: 'btn primary', type: 'button', onclick: async () => {
-    const r = portionFraction(meal, memo.read(amount.input.value), unitSel.value);
+    await settled();
+    const b = readBox();
+    const r = portionFraction(meal, b.amount, b.unit);
     if (r.error) { show(status, message(r.error, 'error')); return; }
     logBtn.disabled = true;
     try {
       const m = chosenMeal();
-      const logged = await api.logMeal(meal.id, { amount: r.amount, unit: unitSel.value, meal: m });
+      const logged = await api.logMeal(meal.id, { amount: r.amount, unit: b.unit, meal: m });
       await ctx.go('today', {}, true);
       loggedToast(meal, logged, m, () => ctx.repaint());
     } catch (e) {
@@ -333,34 +417,52 @@ export async function renderRecipeView(root, params, ctx) {
     }
   } }, 'Log');
   async function duplicate() {
-    try { const d = await api.duplicateMeal(meal.id); await ctx.go('recipeview', { mealId: d.id }, true); } catch (e) { show(toolStatus, message(e.message, 'error')); }
+    try {
+      await settled();
+      const d = await api.duplicateMeal(meal.id);
+      await ctx.go('recipeview', { mealId: d.id }, true);
+      toast('Copied. This is your private copy.');
+    } catch (e) { show(toolStatus, message(e.message, 'error')); }
   }
   async function removeRecipe() {  // at once with Undo (the recipe also waits 30 days in Recently Deleted); back to the Recipes tab
     try { if (await deleteRecipe(meal, () => ctx.repaint())) await ctx.back(); } catch (e) { show(toolStatus, message(e.message, 'error')); }
   }
-  // Each match, skip or removal changes the totals: the per serving line, the not counted note and the portions follow at once.
+  // Each match, skip or removal changes the totals: the header, the not counted note and the portions follow at once.
   const focusRow = ctx.flow.takeFocus();
   const ings = ingredientSection(meal, ctx, { st, edit, onMeal: (m) => { sizeSaved(m); paintUncounted(); } });
+  // Audit 2 (screen P6): Cooked Weight on its own line, "Cooked weight about 600 g, Estimated", one tap opens its editor in place.
+  const cookedBox = h('div', { class: 'cooked-edit', hidden: true });
+  const cookedBtn = h('button', { class: 'link-btn cooked-open', type: 'button', 'aria-expanded': 'false', 'aria-controls': 'cooked-edit',
+    onclick: () => { const open = cookedBox.hidden; cookedBox.hidden = !open; cookedBtn.setAttribute('aria-expanded', open ? 'true' : 'false'); if (open) { const i = cookedBox.querySelector('input'); if (i) i.focus(); } } });
+  cookedBox.id = 'cooked-edit';
+  const cookedLineEl = h('p', { class: 'sub cooked-own-line' }, cookedBtn);
+  function paintCooked() {
+    const c = cookedOf(meal);
+    cookedBtn.textContent = c.grams ? 'Cooked weight ' + (c.set ? '' : 'about ') + fmtNum(c.grams, c.set ? 1 : 0) + ' g, ' + cookedTag(meal) : 'Set the cooked weight';
+    cookedLineEl.hidden = !edit && !c.grams;
+    if (!edit) cookedBtn.disabled = true;
+  }
   size = edit ? servingSizeEditor(meal, { onSaved: (m) => { size.meal = m; sizeSaved(m); } }) : null;
+  if (size) cookedBox.appendChild(size.el);
   paintGrams();
+  paintCooked();
   const owned = ownerText(meal);
 
-  // ---------- More: Share, Meal Tags, Cooked Weight, Duplicate, Delete Recipe ----------
+  // ---------- More: Photo, Share, Meal Tags, Duplicate, Delete Recipe ----------
   const toolBox = h('div', { class: 'recipe-tool' });
   const toolStatus = h('div', { 'aria-live': 'polite' });
   let tool = null;
   const moreWrap = h('div', { class: 'recipe-more' });
+  const moreFocus = () => { const b = moreWrap.querySelector('button'); if (b) b.focus(); };
   function openTool(key) {
     tool = tool === key ? null : key;
     if (!tool) { show(toolBox, null); return; }
-    const done = h('button', { class: 'btn small ghost', type: 'button', onclick: () => { tool = null; show(toolBox, null); const b = moreWrap.querySelector('button'); if (b) b.focus(); } }, 'Done');
+    const done = h('button', { class: 'btn small ghost', type: 'button', onclick: () => { tool = null; show(toolBox, null); moreFocus(); } }, 'Done');
     const tagStatus = h('div', { 'aria-live': 'polite' });
-    const body = key === 'tags'
-      ? [h('h2', { id: 'tool-head', tabindex: '-1' }, 'Meal Tags'),
-        chips(meal.meals, async (m) => { await api.patchMeal(meal.id, { meals: m }); meal.meals = m; paintHeadLine(); }, tagStatus), tagStatus]
-      : [size.el];  // its own Cooked Weight label heads it
+    const body = [h('h2', { id: 'tool-head', tabindex: '-1' }, 'Meal Tags'),
+      chips(meal.meals, async (m) => { await api.patchMeal(meal.id, { meals: m }); meal.meals = m; paintHeadLine(); }, tagStatus), tagStatus];
     show(toolBox, h('div', { class: 'sheet' }, body, h('div', { class: 'row wrap' }, done)));
-    const head = toolBox.querySelector('#tool-head') || toolBox.querySelector('.serving-size input');
+    const head = toolBox.querySelector('#tool-head');
     if (head) head.focus();
   }
   async function toggleShare() {
@@ -368,21 +470,32 @@ export async function renderRecipeView(root, params, ctx) {
       meal.shared = (await api.patchMeal(meal.id, { shared: !meal.shared })).shared;
       toast(meal.shared ? 'Shared with other users. They can see, log and duplicate it.' : meal.mine === false ? 'Private. Only the owner can see it now.' : 'Private. Only you can see it.');
       paintMore();
+      moreFocus();  // audit 2 (screen B8): focus stays on More, not the page
     } catch (e) { show(toolStatus, message(e.message, 'error')); }
+  }
+  let hero = null;
+  async function photoTool() {
+    try {
+      const text = await photoChooser(meal, (t) => show(toolStatus, message(t)), () => { if (hero) hero.repaint(); paintMore(); });
+      if (text) { show(toolStatus, null); if (text !== PHOTO_REMOVED) toast(text); if (hero) hero.repaint(); paintMore(); }
+    } catch (e) { show(toolStatus, message(e.message, 'error')); }
+    moreFocus();
   }
   function paintMore() {
     if (!edit) return;  // someone else's recipe: Make It Yours below has Duplicate
+    const hasPhoto = !!(meal.photo || meal.photo_url);
     const items = [
+      ...(hasPhoto ? [] : [{ key: 'photo', label: 'Add Photo' }]),  // with a photo, its own menu sits on the photo
       { key: 'share', label: (meal.shared ? '✓ ' : '') + 'Share With Other Users' },
       { key: 'tags', label: 'Meal Tags' },
-      { key: 'size', label: 'Cooked Weight' },
       { key: 'duplicate', label: 'Duplicate' },
       { key: 'delete', label: 'Delete Recipe', danger: true },
     ];
     show(moreWrap, menuButton(moreWrap, items, 'More for ' + meal.name, (k) => {
       show(toolStatus, null);
       if (k === 'share') toggleShare();
-      else if (k === 'tags' || k === 'size') openTool(k);
+      else if (k === 'photo') photoTool();
+      else if (k === 'tags') openTool(k);
       else if (k === 'duplicate') duplicate();
       else if (k === 'delete') removeRecipe();
     }, { btnClass: 'btn more-btn', wrapClass: 'card-menu-wrap recipe-more-menu', face: 'More', title: 'More' }));
@@ -405,7 +518,7 @@ export async function renderRecipeView(root, params, ctx) {
       done = true;
       const v = input.value.trim();
       if (save && v && v !== meal.name) {
-        try { meal.name = (await api.patchMeal(meal.id, { name: v })).name; } catch (e) { show(toolStatus, message(e.message, 'error')); }
+        try { meal.name = (await api.patchMeal(meal.id, { name: v })).name; paintMore(); } catch (e) { show(toolStatus, message(e.message, 'error')); }
       }
       paintTitle(true);
     };
@@ -421,17 +534,18 @@ export async function renderRecipeView(root, params, ctx) {
 
   root.appendChild(h('section', { class: 'screen recipe-view' },
     h('div', { class: 'bar' }, h('button', { class: 'btn ghost', type: 'button', onclick: ctx.back }, 'Back'), moreWrap),
-    photoHero(meal, edit),
+    (hero = photoHero(meal, edit)),
     title,
     owned ? h('p', { class: 'owner-line' }, owned) : null,
-    sub, headStatus, per, sourceNode(meal.source_url),
+    sub, headStatus, sourceNode(meal.source_url),
     toolStatus, toolBox,
     h('h2', { id: 'log-head', class: 'visually-hidden' }, 'Log'),
     h('div', { class: 'grid2 recipe-log' }, amount, h('label', { class: 'field' }, h('span', null, 'Of the recipe'), unitSel)),
-    gramsLine,
+    portion,
+    cookedLineEl, cookedBox,
     uncounted,
     status,
-    h('div', { class: 'row recipe-log-row' }, mealSel, logBtn, h('button', { class: 'btn', type: 'button', onclick: () => ctx.go('cooking', { mealId: meal.id }) }, 'Cooking')),
+    h('div', { class: 'row recipe-log-row' }, mealSel, logBtn, h('button', { class: 'btn', type: 'button', onclick: async () => { await settled(); ctx.go('cooking', { mealId: meal.id }); } }, 'Cooking')),
     ings.el,
     edit ? h('div', null, h('h2', null, 'Steps'), stepsSection(meal)) : viewOnly()));
   if (params.saved || params.focus === 'ingredients' || focusRow != null) {  // after an import, from Saved, or back from the food finder

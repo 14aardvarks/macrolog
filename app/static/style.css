@@ -447,6 +447,15 @@ textarea { font: inherit; color: inherit; width: 100%; min-height: 160px; paddin
 .steps-editor > .btn { margin: 0 0 12px; }
 .steps-list { margin: 0 0 12px; padding-left: 1.6em; }
 .steps-list li { margin: 0 0 8px; line-height: 1.45; }
+/* Audit 2 (screen P10): steps edited in place */
+.steps-live .step-btn { display: block; width: 100%; padding: 4px 0; border: 0; background: transparent; color: var(--text); font: inherit;
+  line-height: 1.45; text-align: left; cursor: text; border-radius: 6px; min-height: 32px; }
+.steps-live .step-btn:hover { text-decoration: underline; }
+.steps-live .step-text { width: 100%; min-height: 64px; }
+.steps-live .step-tools { gap: 6px; margin: 4px 0 0; }
+.cooked-own-line { margin: 0 0 8px; }
+.cooked-own-line .link-btn:disabled { color: var(--muted); text-decoration: none; cursor: default; }
+.cooked-edit { margin: 0 0 10px; }
 .recipe-ings { margin: 0 0 12px; }
 .recipe-ings .item-sub { display: block; }
 /* Check Amount on a recipe row */
@@ -662,6 +671,9 @@ body.has-undo main { padding-bottom: 96px; }  /* room to scroll the last rows ab
 .hero-box { position: relative; overflow: hidden; border-radius: 13px; width: 100%; height: 40vh; min-height: 180px; max-height: 420px; }
 .hero-box img { position: absolute; top: 0; left: 0; width: 100%; height: 100%; object-fit: cover; }
 .hero-empty .hero-box { height: 128px; min-height: 0; }
+.hero[hidden] { display: none; }
+/* Audit 2 (screen P8): the hero is never more than about a third of a landscape phone */
+@media (orientation: landscape) and (max-height: 500px) { .hero-box img { max-height: 35vh; } }
 .hero-ph { position: absolute; top: 0; left: 0; width: 100%; height: 100%; }
 .hero-ph .ph-glyph { width: 52px; height: 52px; }
 .hero-actions { position: absolute; right: 8px; bottom: 8px; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
@@ -715,6 +727,10 @@ body.has-undo main { padding-bottom: 96px; }  /* room to scroll the last rows ab
 .ing-row.folded .ing-main { min-height: 40px; align-items: center; }
 .ing-row.folded .ing-line { font-weight: 400; }
 .ing-marks { font-size: .8125rem; color: var(--muted); }
+/* Audit 2, match P3: the calories of a folded matched line, at the right edge */
+.ing-row.folded .ing-open { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 6px; }
+.ing-kcal { margin-left: auto; font-size: .875rem; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.chip-reference { color: var(--muted); }
 .state-skipped.folded .ing-line { text-decoration: line-through; color: var(--muted); }
 .ing-tools { margin: 6px 0 4px; gap: 6px; }
 .ing-tools .btn.small { min-height: 40px; }
@@ -742,7 +758,7 @@ body.has-undo main { padding-bottom: 96px; }  /* room to scroll the last rows ab
 .ing-status-box .msg { margin: 4px 0 8px; }
 .ing-section .check-notes { margin-bottom: 8px; }
 /* The short review before saving (phase 4): amount and unit fields, then the name and note as text you tap to edit. */
-.review-head { gap: 0 10px; }
+.review-head { display: grid; grid-template-columns: minmax(0, 1fr) 6.5em; gap: 0 10px; align-items: end; }
 .review-lines { list-style: none; padding: 0; margin: 0 0 8px; }
 .review-row { padding: 4px 0; border-bottom: 1px solid var(--line); }
 .review-row:last-child { border-bottom: 0; }
@@ -860,7 +876,7 @@ label.btn.busy { opacity: .5; pointer-events: none; }
 .recipe-title .title-btn:hover { text-decoration: underline dotted; }
 .recipe-title .title-in { width: 100%; font: inherit; padding: 2px 6px; }
 .recipe-head-line { line-height: 2.4; }
-.recipe-head-line .servings-in { width: 3.5em; min-height: 36px; padding: 2px 6px; margin-right: 4px; text-align: center; }
+.recipe-head-line .servings-in { width: 3.5em; min-height: 36px; padding: 2px 6px; margin-right: 4px; text-align: center; color: var(--text); }
 .recipe-tool { margin: 0 0 8px; }
 .recipe-log-row { gap: 8px; align-items: center; margin: 0 0 12px; flex-wrap: nowrap; }
 .recipe-log-row select { flex: 1 1 auto; min-width: 0; min-height: 44px; }

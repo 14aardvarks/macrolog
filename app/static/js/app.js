@@ -5,7 +5,7 @@ import {
   MEALS, MEAL_LABELS, parseDecimal, amountText, amountMemo, setAmountFormat, unitLabel, fmtNum, fmtAmount, groupByMeal, checkedItems, canSaveRecipe, applyRowPick, draftFits, localDate, progressText, remainingText,
   sentence, matchAmount, linePick, newRecipeDraft, recipeAddRow, recipeSetRow, stepsBack, barWidth, barState, debounce, guessMeal, latestGuard, sortByMeal, pageOf, PAGE_SIZE, emptyText,
   entryKey, todayHold, holdFresh, holdTarget, DEFAULT_DISPLAY, searchAction, searchHint, aiFeature, aiFeatureOff, searchSources, LIVE_MS, liveRemote, askClaudeText,
-  ownerText, sortRecipes, goalHintText, addListItems, yesterdayMeals, yesterdayTitle, plural, sameMealText, logItemsLabel, MAX_AI_TEXT, CLAUDE_CAP_NOTE, FALLBACK_TEXT, FALLBACK_FAILED,
+  ownerText, sortRecipes, goalHintText, addListItems, addRecipes, matchesQuery, yesterdayMeals, yesterdayTitle, plural, sameMealText, logItemsLabel, MAX_AI_TEXT, CLAUDE_CAP_NOTE, FALLBACK_TEXT, FALLBACK_FAILED,
   dayLabel, copyTarget, addingToText, quickKcal, quickKcalText,
 } from './util.js';
 import { weekStrip, calendarIcon, renderCalendar } from './calendar.js';
@@ -27,7 +27,7 @@ import { renderRecipe } from './recipe.js';
 import { renderRecipes, renderRecipeView } from './recipes.js';
 import { renderCooking } from './cooking.js';
 import { renderImport, renderReview } from './recipeflow.js';
-import { recipeSubText, notCounted, notCountedText, portionUnits, portionFraction, portionItems, portionNote, portionAmount, logStart, cookedTag,
+import { recipeSubText, recipeRowSub, notCounted, notCountedText, portionUnits, portionFraction, portionItems, portionNote, portionAmount, logStart, cookedTag,
   isRecipeLog, recipeAmountText, saveRecipeRows, tickedIds } from './recipeimport.js';
 import { removedText, backText } from './trash.js';
 import { renderRecipeLog } from './recipelog.js';
@@ -626,19 +626,26 @@ function addScreen(root, params) {
     }
     if (aiOn == null) await loadAi();
     try {
+      if (!ing && !recipeCache) { try { recipeCache = (await api.mealList()).meals; } catch (e) { recipeCache = []; } }
       const r = (await api.search(text, remote, act.source)).results;
       if (mine !== searchSeq) return;
+      // Audit 2, list B1: my recipes (then shared ones) whose name matches come first, each with its own +. A recipe found means
+      // Full Claude Use never starts a paid estimate for it.
+      const recs = ing || qk ? [] : sortRecipes((recipeCache || []).filter((m) => matchesQuery(m.name, text)), 'recent')
+        .sort((a, b) => Number(b.mine !== false) - Number(a.mine !== false)).slice(0, 10);
       const ask = aiOn && text.length <= MAX_AI_TEXT ? askRow(text) : null;
       const empty = message(searchHint(act.source, remote ? 'none' : 'short'));  // Enter Manually is the link under the box
-      if (!r.length && remote && state.settings.full_claude === true && text.length <= MAX_AI_TEXT) {
+      if (!r.length && !recs.length && remote && state.settings.full_claude === true && text.length <= MAX_AI_TEXT) {
         if (await claudeFallback(text, act.source, mine, empty)) return;
       }
       // + logs a result at once with the last amount, or the package's own serving for a new food (server side, v90)
       const rows = r.map((f) => foodRow(foodTitle(f), [ownTag(f), (f.label_text || unitText(f.serving_amount, f.serving_unit)) + ' - ' + fmtNum(f.kcal, 0) + ' kcal'],
         () => go('picker', { foodId: f.id }), ing ? null : plusButton(f.name, () => logFood(f, null, null, defaultMeal())), f, f.source));
-      const askNow = ask && (claudeFirst || (remote && !r.length)) && !qk;
-      show(listBox, h('div', null, r.length || qk ? null : empty,
-        r.length || askNow || qk ? h('ul', { class: 'list' }, qk ? kcalRow(qk) : null, askNow && claudeFirst ? ask : null, rows, askNow && !claudeFirst ? ask : null) : null));
+      const askNow = ask && (claudeFirst || (remote && !r.length && !recs.length)) && !qk;
+      const recRows = recs.map((m) => recipeRow(m, defaultMeal()));
+      const any = r.length || recs.length;
+      show(listBox, h('div', null, any || qk ? null : empty,
+        any || askNow || qk ? h('ul', { class: 'list' }, qk ? kcalRow(qk) : null, askNow && claudeFirst ? ask : null, recRows, rows, askNow && !claudeFirst ? ask : null) : null));
     } catch (e) { if (mine === searchSeq) show(listBox, message(e.message, 'error')); }
   }
 
@@ -773,8 +780,15 @@ function quickRow(it, meal, plus, fav) {
 
 // A recipe row: the row opens the checklist, the + logs at once (v90) where logging starts (issue #77: the last log, else grams). Delete lives on the recipe screen and the
 // card menu, not on a logging screen.
-const recipeRow = (m, meal) => foodRow(m.name, [recipeSubText(m, fmtNum(m.kcal, 0)), ownerText(m)].filter(Boolean).join(' · '),
-  () => go('meal', { mealId: m.id }), plusButton(m.name, () => logRecipe(m, meal)), null, null, 'Recipe', recipeThumb(m));
+// Audit 2 (list B3, B8): the line says what + logs and what it is worth, like a food row; a recipe with nothing matched has no +
+// and opens the recipe at its ingredients instead.
+function recipeRow(m, meal) {
+  const sub = recipeRowSub(m, (v) => fmtNum(v, 0));
+  const plus = sub.canLog ? plusButton(m.name, () => logRecipe(m, meal)) : null;
+  if (plus) { plus.setAttribute('aria-label', sub.label); plus.title = sub.label; }
+  return foodRow(m.name, [sub.text, ownerText(m)].filter(Boolean).join(' · '),
+    () => (sub.canLog ? go('meal', { mealId: m.id }) : go('recipeview', { mealId: m.id, focus: 'ingredients' })), plus, null, null, 'Recipe', recipeThumb(m));
+}
 
 // The ingredient finder's Favorites (this meal's first, sortByMeal) and Past Foods (every food, newest first).
 async function quickList(kind, meal, plus) {
@@ -787,10 +801,12 @@ async function quickList(kind, meal, plus) {
 // Add's one list (v91, logging audit P5): no tabs. Yesterday's meals come first, one row each (the meal of the moment first) with
 // Log All and a toggle that shows its items; then favorites, recently logged foods and recipes together, sorted by use
 // (util.js addListItems), 20 at a time with Show More.
+let recipeCache = null;  // the last recipe list Add loaded (card fields only), for finding recipes as you type
 async function oneList(meal) {
   const d = viewDay();  // the day Today shows (v106): its day before fills the first rows
-  const [fav, rec, yest, list] = await Promise.all([api.quick('favorites', d), api.recentFoods(60), api.quick('yesterday', d), api.meals('all'), loadPhotoConfig()]);
-  const items = addListItems(fav.items, rec.items, sortRecipes(list.meals, 'recent'), meal);
+  const [fav, rec, yest, list] = await Promise.all([api.quick('favorites', d), api.recentFoods(60), api.quick('yesterday', d), api.mealList(), loadPhotoConfig()]);
+  recipeCache = list.meals;  // typing on Add finds every recipe from this list (audit 2, list B1)
+  const items = addListItems(fav.items, rec.items, sortRecipes(addRecipes(list.meals), 'recent'), meal);
   const days = yesterdayMeals(yest.items, meal).map((g) => ({ ...g, other: d !== localDate() }));
   if (!items.length && !days.length) return message(emptyText('all'));
   const row = (x) => (x.kind === 'recipe' ? recipeRow(x.rec, meal) : quickRow(x.it, meal, true, x.fav));
@@ -865,7 +881,7 @@ async function describeOffer(code) {
 // The log checklist of a recipe. How much of the recipe (params.amount and params.unit: servings, % of the recipe or a
 // yield unit; older callers send params.servings) sets the starting amounts. Changing it scales every row, keeping edits.
 async function mealScreen(root, params) {
-  const found = (await api.meals('all')).meals.find((m) => m.id === params.mealId);
+  const found = await api.meal(params.mealId);
   if (!found) throw Object.assign(new Error('Recipe not found'), { status: 404 });
   const units = portionUnits(found);
   const draft = draftFits(state.draft, found.id, state.depth, portionItems(found, 1).length) ? state.draft : null;

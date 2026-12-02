@@ -1627,13 +1627,15 @@ GET    /api/photos/{name}  -> image/jpeg, Cache-Control "private, max-age=315360
 - Claude: IMPORT_TOOL (and URL_IMPORT_TOOL through it) gains a plain required number `cooked_g` (no union, so the strict union count is
   unchanged), with an instruction to estimate the finished dish from the ingredients and method, 0 when unknown. clean_recipe keeps
   0 < cooked_g <= 1000000 (else null); the review draft keeps it untouched and POST /api/meals/import stores it as est_yield_g
-  (null, 0 or a valid number; 400 otherwise). It is dropped (core.drop_claude_estimate) when the pot changes: a row added or removed,
-  Save Without Them, skip or unskip, a new amount or unit on a row that already counted, or PATCH items. Matching, unmatching and
+  (null, 0 or a valid number; 400 otherwise). Since v107 it is scaled, not dropped (core.drop_claude_estimate with the table estimate
+  before the change, core.table_cooked), when the pot changes: a row added or removed, Save Without Them, skip or unskip, a new amount
+  or unit on a row that already counted, or PATCH items. The new estimate is Claude's times the table estimate after over before, so an
+  amount changed and changed back lands on the same weight; with no table estimate to compare it stays. Matching, unmatching and
   confirming a Check Amount row keep it, since the pot is the same.
 - meal_dict adds `cooked` {"grams" (what weight units divide by, or null), "set" (a weight yield), "source" (user, claude, table or
   null), "estimate", "estimate_source"} and `log_start` {"amount","unit"} for the viewer (core.log_start): the viewer's last log of this
-  recipe when its unit still works, else with grams the viewer's last recipe log in g (any recipe), else one serving's worth in whole
-  grams, else 1 serving. portions: a weight yield keeps its family as before; otherwise the estimate adds g first, then oz, lb, kg,
+  recipe when its unit still works, else 1 serving (since v107 a recipe never borrows another recipe's grams and never starts at one
+  serving's worth of grams). portions: a weight yield keeps its family as before; otherwise the estimate adds g first, then oz, lb, kg,
   after any volume yield's units. Older recipes keep working: a weight yield in any unit is the override, a volume yield keeps
   logging by volume and grams come from the estimate. entry_groups(user_id, meal_id) gains an index.
 - Recipe screen (js/servingsize.js): Serving Size holds Servings and Cooked Weight (grams box, always filled, tag Estimated or You
@@ -1746,3 +1748,67 @@ GET    /api/photos/{name}  -> image/jpeg, Cache-Control "private, max-age=315360
   the row as "Quick Calories, 350 kcal" (not tappable, x removes it).
 - Tests: tests/test_days.py, tests/ui/calendar.test.mjs, tests/test_static_shell.py. Shell cache macrolog-shell-v106 with
   /js/calendar.js.
+
+## Recipes That Just Work (v107, simplification phase 4b, recipes audit 2)
+- From four read only audits of v105 (import, matching, the recipe screen, the Recipes tab and Add). Matching stays opt in: nothing
+  runs after Save, and the review is never skipped, so Claude's amounts and units are always checked. No new setting, no confirm.
+- Import, one read at a time (audit import B1 to B4): recipeimport.js `readGate()` (start gives an AbortSignal or null while a read
+  runs or after the screen was left; keep(signal) says whether the answer may still show; leave cancels for good). renderImport
+  returns a cleanup that calls leave, so a read is cancelled (api.js passes `signal` to fetch) when the screen is left and its answer
+  never opens over another tab. While reading, Read says Reading, Enter, Photos (the file input is disabled) and Read Without Claude
+  do nothing, a Cancel button stops the read, and the status counts seconds after 3. Add a Note for Claude sits above Read and Photos.
+  With the box empty, Read sends the photos chosen before (Back from a photo review). Start From Foods clears the box.
+- Import replies (B5, B6, B10): ai._ask takes `stop` and returns `stop_reason`; a reply stopped at max_tokens gets the first warning
+  "Claude's answer was cut off after N ingredients. Check the list or read again." (recipe_ai `_cut_off`), and one with no tool input
+  at max_tokens answers 502 "Claude's answer was cut off before it finished." Text and photo reads with no ingredients answer 422
+  ("Claude found no recipe in that text." or "in those photos") and stay on the input like a web address. IMPORT_TOOL's confidence
+  asks only for a problem, or an empty string; clean_recipe drops notes like "The recipe was clear and complete." (CLEAR_NOTE). The
+  review's warning list is no longer role alert.
+- Web addresses (B8, B9): recipeimport.js URL_MAX is 250 (the fetch tool's limit, recipe_ai.WEB_FETCH_URL_MAX) and the server checks
+  it before the key, the cap or any request (422). `inputKind` and `urlCheck` take www.site.com/x and site.com/x, adding https://.
+- Read Without Claude (B7): `parseIngredientText` takes the first line as the name when it is not an ingredient, skips a description,
+  knows headings without a colon (Ingredients, For the sauce), stops at Instructions, Directions, Method, Steps or Preparation and
+  puts the numbered lines after it into steps, and skips Notes. "a pinch of saffron" is 1 pinch. A review with no name gets
+  `fallbackName` ("Recipe from example.com", "Recipe of Dec 2"), so Save is never blocked on the name; the name field is full width.
+- Matching (audit match): Undo after Remove sends only the keys POST items takes (rowmatch.js `restoreRowBody`), and core.import_row
+  ignores the derived weight_reason. recipe_ai.name_score counts the part before a comma as the same name only when the rest is plain
+  (NEUTRAL_WORDS: raw, fresh, salted, granulated and so on); pick_best breaks ties toward the plainer state (STATE_WORDS: cooked,
+  canned, a drink) and returns agree, false when an equally close candidate has over 1.5 times different calories per gram. A Search
+  pick is confident only for the same name that agrees, or an earlier recipe's food with the same form words (ingredients.form_words:
+  diced, crushed, stewed, whole, peeled, ground); previous_matches leaves Check Amount rows out. A confident pick whose cup converts
+  only by the 1 g per ml guess, on a food that is not a liquid, waits ("Cup to grams is a guess."), so With Claude asks Claude for the
+  density. GRAMS_PER_CUP gains wheat gluten 120, nutritional yeast 60, chickpea flour 92, curry powder 100 and chili flakes 90.
+- Search ranking (B6): core.word_rank and rank_rows sort local foods by whole words inside each own group (same name, all words, some,
+  a word start, a substring) and a one word search drops foods holding it only inside another word (Unsalted for salt); a word start
+  stays, for typing. local_candidates ranks with name_score the same way.
+- Rows: With Claude and Ask Claude are hidden at the monthly cap (st.remaining 0). Every folded matched row shows its calories at the
+  right (.ing-kcal); a row counted from the 1 g per ml guess stays open (rowmatch.js `isGuess`). A line with no amount and no food
+  (salt to taste) is a reference line: recipeimport.js `isReference`, row state reference (chip No Amount, folded, panel search
+  still offered), left out of Match, of matchDoneText and of the needed count. meal_dict gains `references`; `needed` and `complete`
+  leave reference lines out and `skipped` counts only skipped rows, so a to taste line never leaves a permanent warning.
+- Recipe screen (audit screen): util.js `shownAmount` carries an amount the person fixed to the row line and Cooking (the same unit
+  with another number, a weight or volume moved to another unit, or a line with no amount that got one; a count matched at its own
+  wording or the same weight in another unit is not a change). The header reads "[4] servings · 1512 kcal in all · 378 per serving"
+  (`recipeTotalsText`); the "Each serving" line is gone. The Amount box reads "50%", "68 g", "1/2" or "2 servings" (`portionInput`;
+  a typed unit picks Of the recipe, a unit the recipe cannot log in is refused) and a live line under it says what the portion is
+  worth (`portionLine`, estimates in whole grams). Cooked Weight is its own line, "Cooked weight about 600 g, Estimated", a button
+  that opens the editor in place (it left the More menu); Enter keeps focus in the box, Reset returns it there. The servings box reads
+  with parseAmount, a bad value goes back to the saved number without pulling focus, and Log, Cooking and Duplicate wait for a save on
+  its way. "N ingredients are not counted. Only matched ingredients count." shows only while a needed row is open. With no photo there
+  is no hero band; More gains Add Photo (photoChooser) and the hero appears once there is a photo. Steps are edited in place: tap a
+  step, Enter adds one below, leaving saves ("Steps saved." with Undo), Up, Down, Remove and Done under the step; Add Step at the end.
+  Every log ends with "Logged ..." and Undo; the once per recipe photo question is the toast's Add Photo action. Share keeps focus on
+  More, a rename updates More's label, Duplicate says "Copied. This is your private copy.". The recipe log screen's Amount box reads
+  "50%" and "68 g" too.
+- Recipes tab and Add (audit list): GET /api/meals and /api/meals/deleted take view=list (api.js mealList, deletedMeals): every card
+  field, no items and no steps, plus item_count. GZipMiddleware compresses responses over 1000 bytes. log_start is each recipe's own
+  last log, else 1 serving. Typing on Add finds my recipes, then shared ones, by name above the foods (util.js matchesQuery), and Full
+  Claude Use never asks Claude when a recipe matched. Recipe rows on Add say what + logs ("68 g · 134 kcal", then "3 of 4 matched",
+  recipeimport.js `recipeRowSub`) and the + is named "Log 68 g of Homemade Seitan"; a recipe with nothing matched has no + and opens at
+  its ingredients, and its card menu offers Match Ingredients in place of Log. With an empty box Add lists other people's shared
+  recipes only once I logged them (util.js `addRecipes`). The Owner select starts at All Recipes each visit (settings.recipe_owner stays
+  stored and is no longer read). Delete from a card removes just that card, keeps the scroll and focuses the next card's menu; Undo
+  puts it back in place. Search folds accents, curly apostrophes and plurals (util.js `searchFold`). The empty text names Add Recipe.
+- Tests: tests/ui/audit2.test.mjs, recipeimport.test.mjs, recipeurl.test.mjs, rowmatch.test.mjs, cooking.test.mjs,
+  tests/test_recipe_ai.py, test_recipe_url.py, test_match_confident.py, test_recipe_first.py, test_cooked_weight.py, test_core.py,
+  test_recipe_share.py, test_main.py, tests/test_static_shell.py. Shell cache macrolog-shell-v107.

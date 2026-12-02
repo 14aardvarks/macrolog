@@ -24,6 +24,7 @@ const daysCache = new Map();
 async function request(method, path, opts = {}) {
   if (method !== 'GET') daysCache.clear();
   const init = { method, credentials: 'same-origin', headers: { Accept: 'application/json' } };
+  if (opts.signal) init.signal = opts.signal;  // a recipe read the screen cancels when it is left
   if (opts.json !== undefined) {
     init.headers['Content-Type'] = 'application/json';
     init.body = JSON.stringify(opts.json);
@@ -34,6 +35,7 @@ async function request(method, path, opts = {}) {
   try {
     res = await fetch(path + qs(opts.query), init);
   } catch (e) {
+    if (e && e.name === 'AbortError') throw new ApiError(-1, 'Cancelled.');
     throw new ApiError(0, 'Cannot reach the server. Check your connection.');
   }
   let data = null;
@@ -115,10 +117,12 @@ export const api = {
   copyGroup: (id, body) => send('POST', '/api/entry-groups/' + id + '/copy', { day: day(), ...body }),
   favorite: (id, on) => request(on ? 'POST' : 'DELETE', '/api/favorites/' + id),
   meals: (owner) => get('/api/meals', owner ? { owner } : undefined),
+  // The Recipes tab and Add: card fields only, no ingredient rows (item_count instead).
+  mealList: () => get('/api/meals', { owner: 'all', view: 'list' }),
   duplicateMeal: (id) => send('POST', '/api/meals/' + id + '/duplicate', {}),
   createMeal: (body) => send('POST', '/api/meals', body),
   deleteMeal: (id) => request('DELETE', '/api/meals/' + id),
-  deletedMeals: () => get('/api/meals/deleted'),
+  deletedMeals: () => get('/api/meals/deleted', { view: 'list' }),
   restoreMeal: (id) => send('POST', '/api/meals/' + id + '/restore', {}),
   undo: (token) => send('POST', '/api/undo', { token }),  // puts back what a delete removed (its answer's undo token)
   purgeMeal: (id) => request('DELETE', '/api/meals/' + id + '/purge'),
@@ -142,9 +146,9 @@ export const api = {
   addMealItem: (mealId, body) => send('POST', '/api/meals/' + mealId + '/items', body),
   deleteMealItem: (mealId, itemId) => request('DELETE', '/api/meals/' + mealId + '/items/' + itemId),
   matchItems: (mealId, items) => send('PATCH', '/api/meals/' + mealId + '/items', { items }),
-  recipeFromText: (text, note) => send('POST', '/api/recipes/import/text', note ? { text, note } : { text }),
-  recipeFromUrl: (url, note) => send('POST', '/api/recipes/import/url', note ? { url, note } : { url }),
-  recipeFromPhotos: (form) => request('POST', '/api/recipes/import/photos', { form }),
+  recipeFromText: (text, note, signal) => request('POST', '/api/recipes/import/text', { json: note ? { text, note } : { text }, signal }),
+  recipeFromUrl: (url, note, signal) => request('POST', '/api/recipes/import/url', { json: note ? { url, note } : { url }, signal }),
+  recipeFromPhotos: (form, signal) => request('POST', '/api/recipes/import/photos', { form, signal }),
   matchSearch: (mealId, ids, source) => send('POST', '/api/recipes/' + mealId + '/match-search', source ? { item_ids: ids, source } : { item_ids: ids }),
   // Photos (js/photo.js): multipart field "photo", always a JPEG the client made through a canvas.
   photoConfig: () => get('/api/photo-config'),

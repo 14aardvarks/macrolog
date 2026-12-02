@@ -67,6 +67,6 @@ test('Cooked Weight sits with the servings, with Reset only while set and an opt
   assert.ok(s.includes("'Cooked Weight'") && s.includes("'Weigh It'") && s.includes("'Reset'") && s.includes('reset.hidden = !c.set'));
   assert.ok(s.includes('container_g') && !s.includes('Use Total of Ingredients'));
   const r = js('recipes.js');
-  assert.ok(r.includes('logStart(meal)') && r.includes('cookedLine(meal') && r.includes('size.update(meal)'));
+  assert.ok(r.includes('logStart(meal)') && r.includes('portionLine(meal') && r.includes('size.update(meal)'));
   assert.ok(js('quicklog.js').includes('logStart(rec)') && js('app.js').includes('logStart(found)'));
 });

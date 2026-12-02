@@ -10,6 +10,7 @@ from fastapi import Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.middleware.gzip import GZipMiddleware
 from starlette.middleware.sessions import SessionMiddleware
 
 from . import admin, ai, auth, config, core, db, photos, recipe_ai
@@ -69,6 +70,7 @@ def create_app() -> FastAPI:
         same_site="lax",
         https_only=os.environ.get("COOKIE_SECURE", "0") == "1",
     )
+    app.add_middleware(GZipMiddleware, minimum_size=1000)  # JSON lists compress about 10 to 1 (audit 2, list B7)
     app.include_router(auth.router)
     app.include_router(core.router)
     app.include_router(ai.router)

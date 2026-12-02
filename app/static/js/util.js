@@ -407,7 +407,11 @@ export function loggedText(name, amount, meal) {
   const a = String(amount || '').trim();
   return 'Logged "' + String(name || 'it') + '"' + (a ? ' (' + a + ')' : '') + (MEALS.includes(meal) ? ' to ' + MEAL_LABELS[meal] : '') + '.';
 }
-export const plusLabel = (name) => 'Log ' + String(name || 'this') + ' now';
+export const plusLabel = (name, what) => (what ? 'Log ' + what + ' of ' + String(name || 'this') : 'Log ' + String(name || 'this') + ' now');
+
+// The recipes Add lists with an empty box (audit 2, list B6): mine, and other people's shared ones only once I have logged them.
+// Typing finds every recipe I can see.
+export const addRecipes = (meals) => (meals || []).filter((m) => m.mine !== false || Object.values(m.counts || {}).some((n) => Number(n) > 0));
 
 // Add's one list (v91): favorites, recently logged foods and recipes in one list, sorted by use. Each item is
 // { kind: 'food', key, it (a /api/quick item), fav } or { kind: 'recipe', key, rec }. A food in both favorites and recent shows
@@ -1237,9 +1241,17 @@ export const SAVED_FILTERS = [...MEAL_FILTERS, 'untagged'];
 export const SAVED_FILTER_LABELS = { ...MEAL_FILTER_LABELS, untagged: 'Untagged' };
 
 // True when every word of the query appears in the text, ignoring case. An empty query matches everything.
+// Search text folded the same way on both sides (audit 2, list B9): lower case, accents dropped, curly quotes as straight ones
+// (iOS types Ann’s), and a plural s dropped from words of four letters or more, so "Chili beans" finds Bean Chili.
+const foldWord = (w) => (w.length > 3 && /s$/.test(w) && !/(ss|us|is)$/.test(w) ? w.slice(0, -1) : w);
+export function searchFold(text) {
+  return String(text == null ? '' : text).normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[\u2018\u2019\u02bc`]/g, "'")
+    .replace(/[\u201c\u201d]/g, '"').toLowerCase();
+}
 export function matchesQuery(text, query) {
-  const hay = String(text == null ? '' : text).toLowerCase();
-  return String(query == null ? '' : query).toLowerCase().split(/\s+/).filter(Boolean).every((w) => hay.includes(w));
+  const hay = searchFold(text);
+  const words = hay.split(/[^a-z0-9']+/).filter(Boolean).map(foldWord);
+  return searchFold(query).split(/\s+/).filter(Boolean).every((w) => hay.includes(w) || words.some((x) => x.startsWith(foldWord(w.replace(/[^a-z0-9']/g, '')))));
 }
 
 // Saved items (favorites or recipes carry meals, the tag list) by name and meal tag. text(item) gives the searchable text.
@@ -1277,7 +1289,7 @@ export function ownerText(rec) {
 // The empty list text for an owner filter with no recipes at all (before search and meal filters).
 export function ownerEmptyText(owner) {
   return recipeOwner(owner) === 'shared' ? sentence('No one has shared a recipe with you yet')
-    : sentence('No recipes yet. Tap New Recipe or Import Recipe, or use Save As Recipe in a meal\'s menu on Today');
+    : sentence('No recipes yet. Tap Add Recipe, or use Save As Recipe in a meal\'s menu on Today');
 }
 
 // The Recipes tab shows only the filters that apply (v89, shell audit P15). The owner chips (Mine, Shared With Me, All) show once
@@ -1404,12 +1416,36 @@ export function cookServingsNext(shown, base, dir) {
   return Math.min(1000, Math.max(step, next));
 }
 
+// The amount a matched row really counts, when the person changed it from the recipe line (audit 2, screen B1): { amount, unit },
+// else null (the line's own words still say it). The same unit with another number (1 cup milk made 2 cup), a weight or volume line
+// moved to another unit (1 cup to 488 g), or a line with no amount that got one. A count, can or clove line matched in grams keeps
+// its words (3 cloves garlic reads better than 9 g).
+const WEIGHT_G = { g: 1, kg: 1000, oz: 28.3495, lb: 453.592 };
+export function shownAmount(it) {
+  const src = it && it.src;
+  if (!src || !it.food || it.check || it.amount == null || !(Number(it.amount) > 0)) return null;
+  const mine = { amount: Number(it.amount), unit: it.unit === SERVING ? '' : it.unit || '' };
+  if (src.amount == null || !(Number(src.amount) > 0)) return mine;
+  const su = canonUnit(src.unit || '');
+  const iu = canonUnit(it.unit || '');
+  const near = (a, b) => Math.abs(a - b) <= 0.02 * Math.max(Math.abs(a), Math.abs(b), 1e-9);
+  // Matching itself moved the line to the food's own unit: an import estimate matched at its original wording (2 eggs as 2 egg), or
+  // the same weight in another unit. Neither is a change the person made.
+  if (src.estimated && Number(src.was_amount) > 0 && near(Number(it.amount), Number(src.was_amount)) && !isMeasureUnit(iu)) return null;
+  const g = WEIGHT_G[su];
+  if (g && Number(it.grams) > 0 && near(Number(it.grams), Number(src.amount) * g)) return null;
+  if (su === iu) return Math.abs(Number(src.amount) - Number(it.amount)) > 1e-6 * Math.max(1, Number(it.amount)) ? mine : null;
+  return isMeasureUnit(su) ? mine : null;
+}
+
 // One ingredient as the recipe says it, scaled by factor: "3 cup flour, sifted". The imported wording wins over the matched
 // food. A line with no amount keeps its text (it cannot scale). Rows made in the app use the food name and matched amount.
 // Every row shows, matched or not, because it is still part of the dish. Returns { text, scaled }.
 export function cookIngredient(it, factor = 1) {
   const src = it && it.src;
   const join = (amount, unit, name, note) => [qtyText(amount, unit), unit === 'count' ? '' : unitWord(unit, amount), name].filter((x) => x !== '' && x != null).join(' ') + (note ? ', ' + note : '');
+  const fixed = shownAmount(it);
+  if (fixed && src && src.name) return { text: join(fixed.amount * factor, fixed.unit, src.name, src.note), scaled: true };
   if (src && src.amount != null && Number(src.amount) > 0 && src.name) {
     return { text: join(Number(src.amount) * factor, src.unit || '', src.name, src.note), scaled: true };
   }

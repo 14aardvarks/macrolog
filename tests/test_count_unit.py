@@ -67,7 +67,7 @@ def test_import_keeps_blank_amount_and_unit_as_plain_text(a):
     assert src[1] == {"text": "salt, to taste", "amount": None, "unit": None, "name": "salt", "note": "to taste", "pkg_amount": None, "pkg_unit": None, "estimated": False, "est_source": None, "was_amount": None, "was_unit": None, "weight_reason": None}
     assert src[2]["text"] == "a pinch of salt" and src[2]["amount"] is None
     assert src[3]["amount"] == 1 and src[3]["unit"] == "count"  # an amount with no unit is a count
-    assert m["needed"] == 4
+    assert (m["needed"], m["references"], m["skipped"]) == (2, 2, 0)  # lines with no amount are reference lines (audit 2, screen P9)
 
 
 def test_match_with_count_and_blank_unit_then_log(a):

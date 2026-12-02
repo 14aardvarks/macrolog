@@ -16,7 +16,17 @@ const ok = (id, over) => ({ id, food: F, food_id: 9, amount: 1, unit: 'tbsp', sk
 const sug = (id, over) => ({ item_id: id, food: F, method: 'search', amount: 1, unit: 'tbsp', ...over });
 
 test('row state machine: unmatched, suggested, accepted, check and skipped come from the row and its suggestion', () => {
-  assert.deepEqual(ROW_STATES, ['unmatched', 'suggested', 'accepted', 'check', 'skipped']);
+  assert.deepEqual(ROW_STATES, ['unmatched', 'suggested', 'accepted', 'check', 'skipped', 'reference']);
+  // audit 2: a line with no amount (salt to taste) is a reference line Match leaves alone, folded, with no warning
+  const salt = un(7, { src: src('salt', null, null, 'to taste') });
+  assert.equal(rowState(salt), 'reference');
+  assert.equal(isCollapsed('reference', false, salt), true);
+  assert.deepEqual(rowActions('reference', { aiOn: false }).row, []);
+  assert.deepEqual(searchIds([salt, un(8)], {}), [8]);
+  assert.equal(matchBlockShows({ items: [salt, ok(9)] }, {}, true), false);
+  // audit 2, match P3: a row counted from the 1 g per ml guess stays open
+  assert.equal(isCollapsed('accepted', false, ok(9, { estimated: true, estimate_source: 'guess' })), false);
+  assert.equal(isCollapsed('accepted', false, ok(9, { estimated: true, estimate_source: 'table' })), true);
   assert.equal(rowState(un(1)), 'unmatched');
   assert.equal(rowState(un(1), sug(1)), 'suggested');                 // + found a food
   assert.equal(rowState(un(1), { item_id: 1, food: null }), 'unmatched');  // + found nothing: still unmatched
@@ -120,4 +130,9 @@ test('the count line and the Undo body of a removed row', () => {
   assert.equal(matchedLine({ matched: 1, needed: 2, skipped: 1, items: [] }, {}), '1 of 2 matched, 1 skipped');
   assert.deepEqual(restoreRowBody(ok(3, { check: true }), 2), { position: 2, src: src('butter', 1, 'tbsp'), food_id: 9, amount: 1, unit: 'tbsp', check: true });
   assert.deepEqual(restoreRowBody(un(4, { skipped: true }), 0), { position: 0, src: src('row 4', 1, 'cup'), skipped: true });
+  // Audit 2, match B1: a row as GET gives it carries the derived weight_reason; Undo sends only what the items route takes.
+  const got = un(5, { src: { ...src('garlic', 9, 'g'), pkg_amount: null, pkg_unit: null, estimated: true, est_source: 'ai', was_amount: 3, was_unit: 'clove', weight_reason: null } });
+  const body = restoreRowBody(got, 1);
+  assert.equal('weight_reason' in body.src, false);
+  assert.deepEqual(body.src, { ...src('garlic', 9, 'g'), pkg_amount: null, pkg_unit: null, estimated: true, est_source: 'ai', was_amount: 3, was_unit: 'clove' });
 });

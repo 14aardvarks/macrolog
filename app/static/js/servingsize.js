@@ -68,8 +68,9 @@ export function servingSizeEditor(meal, opts) {
     if (y.same || (!y.yield && !cookedOf(current).set)) { show(status, null); return; }
     send({ yield: y.yield }, y.yield ? 'Cooked weight saved.' : 'Cooked weight is the estimate again.');
   });
-  box.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); box.blur(); } });
-  reset.addEventListener('click', () => send({ yield: null }, 'Cooked weight is the estimate again.'));
+  // Audit 2 (screen B8): Enter saves and focus stays in the box; after Reset (which hides itself) focus goes to the box too.
+  box.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); box.dispatchEvent(new Event('change')); } });
+  reset.addEventListener('click', async () => { await send({ yield: null }, 'Cooked weight is the estimate again.'); box.focus(); });
   weighBtn.addEventListener('click', async () => {
     const open = weigh.hidden;
     weigh.hidden = !open;

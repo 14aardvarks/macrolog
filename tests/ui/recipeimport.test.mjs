@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  parseIngredientLine, parseIngredientText, servingsFrom, isHeading, reviewDraft, reviewBody, rowText, blankRow,
+  parseIngredientLine, parseIngredientText, servingsFrom, isHeading, reviewDraft, reviewBody, rowText, blankRow, readGate,
   matchState, matchCountText, recipeSubText, matchBatch, proposalText,
   NOTE_MAX, NOTE_LABEL, NOTE_HINT, NOTE_EXAMPLES, RERUN_LABEL, noteCheck, canRerun, rerunInput, claudeRead,
 } from '../../app/static/js/recipeimport.js';
@@ -331,4 +331,42 @@ test('review fields: untouched amounts keep the exact stored value, edited ones 
   assert.equal(reviewBody({ ...d, rows: [...d.rows, blank] }).body.ingredients.length, 3);
   assert.deepEqual(reviewBody({ ...d, rows: [{ ...blank, name: 'pepper', note: 'to taste' }] }).body.ingredients[0],
     { text: 'pepper, to taste', amount: null, unit: null, name: 'pepper', note: 'to taste', pkg_amount: null, pkg_unit: null });
+});
+
+test('Read Without Claude takes the title as the name and the method as steps (audit 2, import B7)', () => {
+  const page = 'Chicken Tikka Masala\nServes 4-6\nA weeknight favorite that the whole family loves.\nFor the marinade\n1 cup yogurt\n2 tsp cumin\n'
+    + 'a pinch of saffron\nSalt to taste\nInstructions\n1. Mix the marinade.\n2) Cook the sauce.\nNotes\nKeeps for 3 days.';
+  const r = parseIngredientText(page);
+  assert.equal(r.name, 'Chicken Tikka Masala');
+  assert.equal(r.servings, 4);
+  assert.deepEqual(r.ingredients.map((x) => x.name), ['yogurt', 'cumin', 'saffron', 'Salt']);
+  assert.equal(r.ingredients[2].amount, 1);
+  assert.equal(r.ingredients[2].unit, 'pinch');
+  assert.deepEqual(r.steps, ['Mix the marinade.', 'Cook the sauce.']);
+  const d = reviewDraft(r);
+  assert.equal(d.name, 'Chicken Tikka Masala');
+  assert.equal(d.steps.length, 2);
+  // a bare ingredient list keeps every line as an ingredient
+  assert.equal(parseIngredientText('2 eggs\n1 cup milk').name, '');
+  assert.equal(parseIngredientText('2 eggs\n1 cup milk').ingredients.length, 2);
+});
+
+test('readGate: one read at a time, cancelled when the screen is left (audit 2, import B1 to B4)', () => {
+  const g = readGate();
+  const a = g.start();
+  assert.ok(a);
+  assert.equal(g.start(), null);  // Enter, Photos or Read Without Claude during a read start nothing
+  assert.equal(g.busy, true);
+  g.end(a);
+  assert.equal(g.keep(a), true);
+  const b = g.start();
+  g.leave();  // Back or another tab
+  assert.equal(b.aborted, true);
+  assert.equal(g.keep(b), false);  // its answer is never shown
+  assert.equal(g.start(), null);
+  const c = readGate();
+  const s = c.start();
+  c.cancel();
+  assert.equal(c.keep(s), false);
+  assert.ok(c.start());
 });

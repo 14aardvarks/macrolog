@@ -24,8 +24,13 @@ const FLOZ = /^(?:fl\.?\s*oz\.?|fluid\s+ounces?)\b/i;
 const AMOUNT = '(?:\\d+\\s*-\\s*\\d+\\s*\\/\\s*\\d+|\\d+\\s+\\d+\\s*\\/\\s*\\d+|\\d+\\s*\\/\\s*\\d+|\\d*\\s*[\\u00bc-\\u00be\\u2150-\\u215e]|\\d+(?:[.,]\\d+)?)';
 const LEAD = new RegExp('^(' + AMOUNT + ')(?:\\s*(?:-|\\u2013|to)\\s*(' + AMOUNT + '))?\\s*');
 
-// A line that is a heading ("For the sauce:"), not an ingredient.
-export function isHeading(line) { return /:\s*$/.test(line) || /^#+\s/.test(line); }
+// A line that is a heading ("For the sauce:", "Ingredients"), not an ingredient.
+const HEAD_WORDS = /^(?:ingredients?|for the [a-z ]{1,40}|equipment|you will need)\s*:?$/i;
+export function isHeading(line) { return /:\s*$/.test(line) || /^#+\s/.test(line) || HEAD_WORDS.test(String(line).trim()); }
+// A heading that starts the method: lines after it are steps, not ingredients (audit 2, import B7).
+const METHOD_HEAD = /^#*\s*(?:instructions|directions|method|steps|preparation|how to make it)\s*:?$/i;
+const NOTES_HEAD = /^#*\s*(?:notes?|tips|nutrition(?: facts)?)\s*:?$/i;
+const amountLead = (line) => LEAD.test(String(line).replace(/^\s*(?:[-*\u2022\u25aa])\s*/, '')) || /^(?:a|an|one)\s+[A-Za-z]+/i.test(line) && !!lineUnitOf(/^(?:a|an|one)\s+([A-Za-z]+)/i.exec(line)[1]);
 
 // Servings from a line like "Serves 4", "Servings: 6", "Makes 12" or "Yield: 8 servings", else null.
 export function servingsFrom(line) {
@@ -55,6 +60,10 @@ export function parseIngredientLine(line) {
       amount = b != null && b > a ? (a + b) / 2 : a;
       rest = rest.slice(m[0].length);
     }
+  }
+  if (amount == null) {  // "a pinch of saffron", "a handful of spinach": one of that unit
+    const one = /^(?:a|an|one)\s+(?=([A-Za-z]+))/i.exec(rest);
+    if (one && lineUnitOf(one[1])) { amount = 1; rest = rest.slice(one[0].length); }
   }
   let unit = null;
   if (amount != null) {
@@ -103,20 +112,35 @@ function printedRow(text, p) {
   return { text, amount: p.amount, unit: p.unit, name, note: notes.filter(Boolean).join(', '), pkg_amount: p.size, pkg_unit: p.sizeUnit };
 }
 
-// Pasted text split locally (no Claude): headings and blank lines are dropped, "Serves 4" sets servings.
+// Pasted text split locally (no Claude): headings and blank lines are dropped, "Serves 4" sets servings. The first line, when it is
+// not an ingredient, is the name; everything after Instructions, Directions, Method or Steps is the method (audit 2, import B7).
 export function parseIngredientText(text) {
   let servings = null;
+  let name = '';
   const ingredients = [];
-  for (const raw of String(text || '').split(/\r?\n/)) {
-    const line = raw.trim();
-    if (!line) continue;
+  const steps = [];
+  let part = 'top';  // top (before any ingredient), ing, steps, notes
+  const lines = String(text || '').split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
+  lines.forEach((line, n) => {
+    if (METHOD_HEAD.test(line)) { part = 'steps'; return; }
+    if (NOTES_HEAD.test(line)) { part = 'notes'; return; }
+    if (part === 'notes') return;
+    if (part === 'steps') {
+      const st = line.replace(/^(?:step\s*)?\d+\s*[.):]?\s+/i, '').replace(/^[-*\u2022]\s*/, '').trim();
+      if (st) steps.push(st);
+      return;
+    }
     const s = servingsFrom(line);
-    if (s != null) { if (servings == null) servings = s; continue; }
-    if (isHeading(line)) continue;
+    if (s != null) { if (servings == null) servings = s; return; }
+    if (isHeading(line)) return;
+    if (part === 'top' && !amountLead(line)) {
+      if (n === 0 && lines.length > 1 && line.length <= 100 && !TASTE.test(line) && !/,/.test(line)) { name = line.replace(/^#+\s*/, ''); return; }
+      if (line.length > 80 || /[.!?]$/.test(line)) return;  // a description under the title
+    }
     const row = parseIngredientLine(line);
-    if (row) ingredients.push(row);
-  }
-  return { name: '', servings, ingredients };
+    if (row) { ingredients.push(row); part = 'ing'; }
+  });
+  return { name, servings, ingredients, steps };
 }
 
 // ---------- review draft ----------
@@ -162,15 +186,33 @@ export async function claudeRead(kind, rawNote, send, extra) {
   return { draft: reviewDraft(r.recipe, { warnings: r.warnings, cost: r.cost, claude: true, source: kind, ...(extra || {}) }) };
 }
 
+// One recipe read at a time, tied to the screen (audit 2, import B1 to B4). start() gives an AbortSignal, or null while a read runs
+// or after the screen was left; keep(signal) says whether its answer may still be shown. leave() cancels for good.
+export function readGate() {
+  let cur = null;
+  let left = false;
+  return {
+    get busy() { return !!cur; },
+    start() { if (cur || left) return null; cur = new AbortController(); return cur.signal; },
+    end(signal) { if (cur && cur.signal === signal) cur = null; },
+    cancel() { if (cur) { cur.abort(); cur = null; } },
+    leave() { left = true; this.cancel(); },
+    keep: (signal) => !left && !!signal && !signal.aborted,
+  };
+}
+
 // ---------- Import Recipe from a web address ----------
 // Anthropic's web fetch tool reads the page for Claude. This server never opens the address, so these checks are input hygiene only.
 
-export const URL_MAX = 2000;  // same as core.SOURCE_URL_MAX on the server
-// The typed address checked like core.clean_source_url: { url } or { error }.
+export const URL_MAX = 250;  // what Claude's web fetch tool reads (recipe_ai.WEB_FETCH_URL_MAX); longer ones are refused before sending
+// A bare "www.site.com/x" or "site.com/x" (audit 2, import B9).
+const BARE_URL = /^(?:www\.\S+|[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}(?::\d+)?\/\S*)$/i;
+// The typed address checked like core.clean_source_url: { url } or { error }. A bare address gets https:// in front.
 export function urlCheck(text) {
-  const v = String(text == null ? '' : text).trim();
+  let v = String(text == null ? '' : text).trim();
   if (!v) return { error: 'Enter the web address of the recipe.' };
-  if (v.length > URL_MAX) return { error: 'Keep the web address to ' + URL_MAX + ' characters or fewer.' };
+  if (!/^[a-z][a-z0-9+.-]*:/i.test(v) && BARE_URL.test(v)) v = 'https://' + v;
+  if (v.length > URL_MAX) return { error: 'Claude can read web addresses of up to ' + URL_MAX + ' characters. Paste the recipe text instead.' };
   if (/[\s\u0000-\u001f\u007f-\u009f<>]/.test(v)) return { error: 'The web address must not contain spaces, control characters or angle brackets.' };
   const m = /^(https?):\/\/([^/?#]*)/i.exec(v);
   if (!m) return { error: 'Enter a web address that starts with http:// or https://.' };
@@ -187,7 +229,7 @@ export const urlImportOn = (st) => !!(st && st.enabled && st.features && st.feat
 export function inputKind(text) {
   const v = String(text == null ? '' : text).trim();
   if (!v) return 'empty';
-  return /^https?:\/\/\S+$/i.test(v) ? 'url' : 'text';
+  return /^https?:\/\/\S+$/i.test(v) || BARE_URL.test(v) ? 'url' : 'text';
 }
 
 // The source of a saved recipe as a link: { href, text } for http and https only (text is the site name), else null.
@@ -198,6 +240,14 @@ export function sourceLink(url) {
   try { host = new URL(v).hostname; } catch (e) { return null; }
   if (!host) return null;
   return { href: v, text: host.replace(/^www\./i, '') };
+}
+
+// The name a recipe gets when the source gave none: "Recipe from example.com", or "Recipe of Dec 2" (audit 2, import B7).
+export function fallbackName(url, date) {
+  const l = sourceLink(url);
+  if (l) return 'Recipe from ' + l.text;
+  const d = date || new Date();
+  return 'Recipe of ' + ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][d.getMonth()] + ' ' + d.getDate();
 }
 
 // A server or local recipe as the editable review draft. Amounts become text so the boxes keep what the person typed.
@@ -353,7 +403,10 @@ export function reviewBody(draft) {
 // ---------- match state ----------
 
 // check: a food is attached but its amount still needs confirming (Check Amount), so it counts for nothing yet.
-export function matchState(item) { return item.skipped ? 'skipped' : item.check ? 'check' : item.food ? 'matched' : 'unmatched'; }
+// reference (audit 2, screen P9 and match P4): a line with no amount and no food (salt to taste). It counts nothing either way, Match
+// leaves it alone and it never shows as missing; tapping it still offers a food.
+export const isReference = (item) => !!item && !item.food && !item.skipped && !!item.src && item.src.amount === null;
+export function matchState(item) { return item.skipped ? 'skipped' : item.check ? 'check' : item.food ? 'matched' : isReference(item) ? 'reference' : 'unmatched'; }
 
 // "3 of 8 matched", plus skipped ones and amounts still to check when any.
 export function matchCountText(meal) {
@@ -365,8 +418,22 @@ export function matchCountText(meal) {
 // What a recipe row on Add, Saved or the Recipes tab says under its name. A partial recipe keeps its "3 of 8 matched" badge.
 export function recipeSubText(meal, kcalText) {
   if (!meal.complete) return matchCountText(meal);
-  const n = meal.needed != null ? meal.needed : meal.items.length;
+  const n = meal.needed != null ? meal.needed : meal.item_count != null ? meal.item_count : (meal.items || []).length;
   return plural(n, 'item') + ' - ' + kcalText + ' kcal';
+}
+
+// What a recipe row on Add says, like a food row (audit 2, list B3): what + logs and what that is worth, "68 g · 134 kcal", then
+// "3 of 4 matched" for a partial recipe. canLog is false while nothing is matched (no +, list B8). label names the + for screen readers.
+export function recipeRowSub(meal, fmt) {
+  const m = meal || {};
+  if (!(m.matched > 0)) return { text: matchCountText({ matched: 0, needed: m.needed || 0, checks: m.checks, skipped: m.skipped }), canLog: false, label: '' };
+  const s = logStart(m);
+  const f = portionFraction(m, s.amount, s.unit);
+  const what = recipeAmountText(s.amount, s.unit);
+  const kcal = f.error ? null : Number(m.kcal || 0) * f.fraction;
+  const parts = [what + (kcal == null ? '' : ' · ' + fmt(kcal) + ' kcal')];
+  if (!m.complete) parts.push(matchCountText(m));
+  return { text: parts.join(' · '), canLog: true, label: 'Log ' + what + ' of ' + String(m.name || 'this recipe') };
 }
 
 // One Claude request takes at most `max` rows. The rest wait for the next run.
@@ -445,8 +512,8 @@ export function logAmountText(want, per) {
   return want !== 1 ? 'Amounts are for ' + servingText(want) + ' servings.' : '';
 }
 
-// Rows that do not count: unmatched, skipped and Check Amount rows (the server counts them for nothing).
-export const notCounted = (meal) => Math.max(0, (meal.items || []).length - (meal.matched || 0));
+// Rows that do not count but should: unmatched and Check Amount rows of the needed ones (skipped and reference lines are left out on purpose).
+export const notCounted = (meal) => Math.max(0, (meal.needed != null ? meal.needed : (meal.items || []).length) - (meal.matched || 0));
 
 // "5 ingredients are not counted." as the quiet note when logging.
 const ingredientsText = (n, what) => n + (n === 1 ? ' ingredient is not ' : ' ingredients are not ') + what;
@@ -499,6 +566,42 @@ export function portionNote(meal, amount, unit) {
   return 'Amounts are for ' + qtyText(amount, unit) + ' ' + label + ' of ' + qtyText(p.whole, unit) + ' ' + label + '.';
 }
 
+// ---------- one Amount box (audit 2, screen P5) ----------
+// The Amount box on the recipe screen reads "50%", "68 g", "1/2" or "2 servings": a unit typed after the number picks it in Of the
+// recipe, when the recipe can be logged in it. { amount, unit } (unit null when none was typed) or null when there is no number.
+const PORTION_WORDS = { '%': 'pct', pct: 'pct', percent: 'pct', g: 'g', gr: 'g', gram: 'g', grams: 'g', kg: 'kg', oz: 'oz', ounce: 'oz', ounces: 'oz',
+  lb: 'lb', lbs: 'lb', pound: 'lb', pounds: 'lb', ml: 'ml', l: 'l', 'fl oz': 'floz', floz: 'floz', cup: 'cup', cups: 'cup', tbsp: 'tbsp', tsp: 'tsp',
+  serving: 'serving', servings: 'serving', srv: 'serving', x: 'serving' };
+export function portionInput(text, units) {
+  const m = /^\s*(.*?\d[\d\s./,\u00bc-\u00be\u2150-\u215e]*?)\s*(%|[a-z][a-z .]*)?\s*$/i.exec(String(text == null ? '' : text));
+  if (!m) return null;
+  const amount = parseAmount(m[1].replace(',', '.'));
+  if (amount == null) return null;
+  const word = m[2] ? m[2].toLowerCase().replace(/\.$/, '').trim() : '';
+  const unit = word ? PORTION_WORDS[word] || null : null;
+  if (word && !unit) return null;
+  const ok = !unit || (units || []).some((u) => u.unit === unit);
+  return ok ? { amount, unit } : null;
+}
+
+// The live line under Amount (audit 2, screen P4): what that portion is worth before Log, "68 g of about 600 g · 171 kcal, 26 g carbs,
+// 6 g protein, 5 g fat", or "1 serving · 378 kcal, ...". '' when the amount does not read.
+export function portionLine(meal, amount, unit, fmt) {
+  const f = portionFraction(meal, amount, unit);
+  if (f.error) return '';
+  const t = meal.totals || {};
+  const v = (k) => fmt(Number(t[k] == null ? (k === 'kcal' ? meal.kcal || 0 : 0) : t[k]) * f.fraction);
+  const head = MASS_UNITS.indexOf(unit) >= 0 ? cookedLine(meal, f.amount, unit) : recipeAmountText(f.amount, unit);
+  return head + ' · ' + v('kcal') + ' kcal, ' + v('carbs') + ' g carbs, ' + v('protein') + ' g protein, ' + v('fat') + ' g fat';
+}
+
+// The header after the servings box: " servings · 1512 kcal in all · 378 per serving" (audit 2, screen P4).
+export function recipeTotalsText(meal, fmt) {
+  const n = meal.servings > 0 ? meal.servings : 1;
+  const kcal = Number(meal.kcal || 0);
+  return (n === 1 ? ' serving' : ' servings') + ' · ' + fmt(kcal) + ' kcal in all' + (n === 1 ? '' : ' · ' + fmt(kcal / n) + ' per serving');
+}
+
 // ---------- cooked weight (issue #77) ----------
 
 const MASS_UNITS = ['g', 'kg', 'oz', 'lb'];
@@ -520,10 +623,11 @@ export function cookedLine(meal, amount, unit) {
   const p = portionUnits(meal).find((x) => x.unit === unit);
   if (!p || MASS_UNITS.indexOf(unit) < 0 || !(Number(amount) > 0)) return '';
   const label = YIELD_LABEL[unit] || unit;
-  return qtyText(Number(amount), unit) + ' ' + label + ' of ' + (cookedOf(meal).set ? '' : 'about ') + qtyText(p.whole, unit) + ' ' + label;
+  const whole = cookedOf(meal).set ? p.whole : Math.round(p.whole * (unit === 'g' ? 1 : 10)) / (unit === 'g' ? 1 : 10);  // an estimate in whole grams (screen B10)
+  return qtyText(Number(amount), unit) + ' ' + label + ' of ' + (cookedOf(meal).set ? '' : 'about ') + qtyText(whole, unit) + ' ' + label;
 }
 
-// Where logging a recipe starts: the server's log_start (the last log of it, else grams) while its unit still works, else 1 serving.
+// Where logging a recipe starts: the server's log_start (my last log of this recipe) while its unit still works, else 1 serving.
 export function logStart(meal) {
   const s = meal && meal.log_start;
   return s && s.amount > 0 && portionUnits(meal).some((p) => p.unit === s.unit) ? { amount: s.amount, unit: s.unit } : { amount: 1, unit: 'serving' };

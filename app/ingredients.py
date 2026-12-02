@@ -51,6 +51,16 @@ def core_words(text: Optional[str]) -> frozenset:
     return frozenset(x for x in w if x not in COUNTISH) or w
 
 
+# Words that key() drops but that name a different product of the same food (audit 2, match B5: diced tomatoes are not crushed ones).
+FORM_WORDS = frozenset({"diced", "crushed", "stewed", "pureed", "puree", "whole", "peeled", "ground"})
+
+
+def form_words(text: Optional[str]) -> frozenset:
+    """The form words of a name before its first comma: "Diced tomatoes" gives {diced}, "tomatoes" gives an empty set."""
+    t = re.sub(r"\([^)]*\)", " ", (text or "").lower()).split(",")[0]
+    return frozenset(w for w in re.findall(r"[a-z]+", t) if w in FORM_WORDS)
+
+
 def key(text: Optional[str]) -> Optional[str]:
     """The ingredient an imported name stands for, or None when nothing is left. Lowercase, anything in brackets and after the
     first comma dropped (the note), numbers, fractions, units and preparation words dropped, plural to singular, words

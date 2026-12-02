@@ -295,6 +295,12 @@ def _pos(x):
 # always wins, and a conversion that uses a row is still marked estimated. Order matters: the first match wins, so specific
 # names come before general ones. Names are matched in lower case with apostrophes removed.
 GRAMS_PER_CUP = [
+    # Audit 2, match B4: powders that were counted at 1 g per ml (2 to 4 times too much).
+    (r"wheat gluten|\bgluten\b", r"\b(free)\b", 120),
+    (r"nutritional yeast|yeast, nutritional", None, 60),
+    (r"chick ?pea flour|garbanzo (bean )?flour|gram flour|besan", None, 92),
+    (r"curry powder", None, 100),
+    (r"(chil[ei]|red pepper) flakes|crushed red pepper|pepper, red, crushed", None, 90),
     (r"\bbread flour\b", None, 127),
     (r"whole[- ]?wheat flour|wholemeal flour|flour, whole|wheat flour, whole", None, 120),
     (r"\bcake flour\b", None, 114),

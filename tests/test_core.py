@@ -812,3 +812,12 @@ def test_recipe_from_meal_tags_and_validates(a, b):
                      base | {"entry_ids": [e1["id"]], "meal": "brunch"}, base | {"entry_ids": [e1["id"]], "name": " "}):
         assert a.post(url, json=bad_body).status_code == 400
     assert b.post(url, json=base | {"entry_ids": [e1["id"]]}).status_code == 400  # not their entry
+
+
+def test_search_ranks_whole_words_before_substrings(env, a, b):
+    # Audit 2, match B6: "salt" lists Salt before Unsalted Butter, which no longer shows for one word; a word start stays for typing.
+    for n in ["Unsalted Butter", "Peanut butter without salt", "Salt, table", "Chickpeas"]:
+        food(a, BREAD | {"name": n})
+    names = [f["name"] for f in a.get("/api/foods/search", params={"q": "salt", "remote": 0}).json()["results"]]
+    assert names[0] == "Salt, table" and "Unsalted Butter" not in names and "Peanut butter without salt" in names
+    assert [f["name"] for f in a.get("/api/foods/search", params={"q": "chick", "remote": 0}).json()["results"]] == ["Chickpeas"]

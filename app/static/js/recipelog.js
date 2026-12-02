@@ -4,7 +4,7 @@
 import { api } from './api.js';
 import { h, field, message, show, select, sourceBadge, kcalCue, checkBlock, weightTagNode, stickyActions } from './dom.js';
 import { MEALS, MEAL_LABELS, fmtNum, qtyText, amountText, amountMemo, ingredientText } from './util.js';
-import { portionUnits, portionFraction, portionAmount, recipeAmountText, scaledLog, partsText } from './recipeimport.js';
+import { portionUnits, portionFraction, portionAmount, recipeAmountText, scaledLog, partsText, portionInput } from './recipeimport.js';
 import { fillMacroBar } from './chart.js';
 import { microGrid } from './micros.js';
 
@@ -26,7 +26,7 @@ export async function renderRecipeLog(root, params, ctx) {
   const mealSel = select([{ value: 'none', label: MEAL_LABELS.none }, ...MEALS.map((m) => ({ value: m, label: MEAL_LABELS[m] }))],
     startMeal || 'none', { 'aria-label': 'Meal' });
   const memo = amountMemo(unit === log.unit ? log.amount : null);
-  const amount = field('Amount', { inputmode: 'decimal', autocomplete: 'off', value: unit === log.unit ? memo.set(log.amount, unit) : qtyText(log.amount, unit) });
+  const amount = field('Amount', { inputmode: 'text', autocomplete: 'off', value: unit === log.unit ? memo.set(log.amount, unit) : qtyText(log.amount, unit) });
   const unitSel = select(units.map((u) => ({ value: u.unit, label: u.label })), unit, { 'aria-label': 'Amount unit' });
   const portionLine = h('p', { class: 'sub', 'aria-live': 'polite' });
   const kcal = h('span', null, '-');
@@ -45,7 +45,9 @@ export async function renderRecipeLog(root, params, ctx) {
   }
   // The live numbers follow the amount box; nothing is saved until Save Changes (or Log).
   function preview() {
-    const r = portionFraction(log, memo.read(amount.input.value), unitSel.value);
+    const typed = portionInput(amount.input.value, units);  // "50%" or "68 g" picks the unit too (audit 2, screen P5)
+    if (typed && typed.unit && typed.unit !== unitSel.value) unitSel.value = typed.unit;
+    const r = portionFraction(log, typed && typed.unit ? typed.amount : memo.read(amount.input.value), unitSel.value);
     if (r.error) { show(status, message(r.error, 'error')); return null; }
     show(status, null);
     frac = r.fraction;

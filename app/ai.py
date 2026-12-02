@@ -848,7 +848,7 @@ async def label(user: CurrentUser,
 
 
 async def _ask(user_id: int, source: str, key: str, payload: dict, what: str, unreadable: str, tool: str = TOOL_NAME,
-               inspect=None) -> dict:
+               inspect=None, stop: bool = False) -> dict:
     """Reserve one request against the source's monthly cap, call Claude, record the tokens, and return the tool input
     with the usage fields every Claude route answers with. The reservation is released once on any failure before
     Claude answered; a call that returned keeps its row. inspect(body), when given, sees the whole reply after the tokens are
@@ -875,9 +875,14 @@ async def _ask(user_id: int, source: str, key: str, payload: dict, what: str, un
     tin, tout = _tokens(usage, "input_tokens"), _tokens(usage, "output_tokens")
     seen = inspect(body) if inspect is not None else None
     data = tool_input(body, tool)
+    stop_reason = body.get("stop_reason")
     if data is None:
+        if stop_reason == "max_tokens":  # audit 2, import B5: the answer was cut off before the tool input was complete
+            raise HTTPException(502, "Claude's answer was cut off before it finished. Try again with less text.")
         raise HTTPException(502, unreadable)
     extra = {"inspected": seen} if inspect is not None else {}
+    if stop:  # the caller warns about an answer cut off at max_tokens (recipe import)
+        extra["stop_reason"] = stop_reason if isinstance(stop_reason, str) else None
     return {"data": data, **extra, "used_this_month": get_used(source, user_id), "cap": limit,
             "input_tokens": tin, "output_tokens": tout, "cost": cost_usd(tin, tout, p),
             "key_source": SOURCE_NAMES[source]}

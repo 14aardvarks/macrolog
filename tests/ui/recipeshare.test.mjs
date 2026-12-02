@@ -54,5 +54,5 @@ test('guide explains shared recipes and the private default', () => {
   const g = GUIDE.find((x) => x.heading === 'Shared Recipes');
   assert.ok(g);
   assert.ok(g.bullets.some((b) => /private by default/.test(b)));
-  assert.ok(g.bullets.some((b) => /Mine, Shared With Me or All/.test(b)));
+  assert.ok(g.bullets.some((b) => /All, Mine or Shared With Me/.test(b)));
 });

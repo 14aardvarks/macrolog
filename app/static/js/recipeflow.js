@@ -9,7 +9,7 @@ import { stepsEditor } from './steps.js';
 import { sentence, aiFeature, aiFeatureOff, CLAUDE_CAP_NOTE, unitPreviewText } from './util.js';
 import {
   parseIngredientText, reviewDraft, reviewBody, blankRow, importUnitOptions, photoPick, reviewFlag, pkgNote, estimateNote, tidyAmountBox,
-  urlCheck, urlImportOn, inputKind, sourceLink,
+  urlCheck, urlImportOn, inputKind, sourceLink, readGate, fallbackName,
   NOTE_MAX, noteCheck, NOTE_LABEL, NOTE_HINT, NOTE_EXAMPLES, RERUN_LABEL, RERUN_TEXT, canRerun, rerunInput, claudeRead,
 } from './recipeimport.js';
 
@@ -62,12 +62,38 @@ export async function renderImport(root, ctx, params) {
   const photosBtn = claudeOk ? h('label', { class: 'btn import-photos' }, 'Photos', files) : null;
   const splitBtn = claudeOk && !rerun ? h('button', { class: 'link-btn import-split', type: 'button', onclick: splitLocal }, 'Read Without Claude') : null;
   const cancelRerun = rerun ? h('button', { class: 'btn ghost', type: 'button', onclick: ctx.back }, 'Cancel') : null;
-  const busy = (on) => { readBtn.disabled = on; if (photosBtn) photosBtn.classList.toggle('disabled', on); };
+  // Audit 2 (import B1 to B4): one read at a time, tied to this screen. While Claude reads, Read, Photos, Read Without Claude and
+  // Enter do nothing, a Cancel button stops the read, and leaving the screen cancels it (the cleanup below), so a result never
+  // lands on another screen or over the review the person is already editing.
+  const gate = readGate();
+  let timer = null;
+  let gone = false;
+  const stopBtn = h('button', { class: 'btn ghost import-stop', type: 'button', hidden: true, onclick: () => { gate.cancel(); endRead(); show(status, message('Stopped. Nothing was read.')); readBtn.focus(); } }, 'Cancel');
+  function startRead(what) {
+    const signal = gate.start();
+    if (!signal) return null;
+    const t0 = Date.now();
+    const tick = () => show(status, message(what + (Date.now() - t0 >= 3000 ? ', ' + Math.round((Date.now() - t0) / 1000) + ' s' : '') + '...'));
+    tick();
+    timer = setInterval(tick, 1000);
+    paintBusy();
+    return signal;
+  }
+  function endRead(signal) { if (signal) gate.end(signal); clearInterval(timer); timer = null; paintBusy(); }
+  function paintBusy() {
+    const on = gate.busy;
+    readBtn.disabled = on;
+    readBtn.textContent = on ? 'Reading' : 'Read';
+    files.disabled = on;
+    if (photosBtn) photosBtn.classList.toggle('disabled', on);
+    if (splitBtn) splitBtn.disabled = on;
+    stopBtn.hidden = !on;
+  }
 
   function onFiles() {
     const pick = photoPick(Array.prototype.slice.call(files.files || []));
     files.value = '';
-    if (!pick.files.length) return;
+    if (!pick.files.length || gate.busy) return;
     chosen = pick.files;
     input.files = chosen;
     show(photoNote, pick.warning ? message(pick.warning, 'error') : null);
@@ -75,19 +101,26 @@ export async function renderImport(root, ctx, params) {
     sendPhotos();  // reading starts as soon as photos are picked
   }
   const done = (draft) => {
+    if (gone) return;  // the screen was left: the answer is dropped, never shown over another screen
     ctx.flow.draft = draft;
     if (rerun) ctx.back();  // the review this rerun came from shows the new result in its place
     else ctx.go('importreview');
   };
   function splitLocal(auto) {
+    if (gate.busy) return;
     const r = parseIngredientText(area.value);
     if (!r.ingredients.length) { show(status, message('Paste at least one ingredient line first.', 'error')); area.focus(); return; }
     input.kind = 'text';
     done(reviewDraft(r, { warnings: auto === true ? [sentence('Read without Claude, one ingredient per line')] : [] }));
   }
   // One Claude read: a failure shows inline here and the review (if any) stays as it was; only a result replaces it.
-  async function read(kind, send, extra) {
-    const out = await claudeRead(kind, note.input.value, send, extra);
+  async function read(kind, what, send, extra) {
+    const signal = startRead(what);
+    if (!signal) return;
+    let out;
+    try { out = await claudeRead(kind, note.input.value, (n) => send(n, signal), extra); } finally { endRead(signal); }
+    if (!gate.keep(signal)) return;  // cancelled, or the screen was left
+
     if (out.error) { show(status, message(out.status === 429 ? CLAUDE_CAP_NOTE : out.error, 'error')); return; }
     done(out.draft);
   }
@@ -98,10 +131,11 @@ export async function renderImport(root, ctx, params) {
     return !n.error;
   }
   async function readAny() {
+    if (gate.busy) return;
     const text = area.value;
     const kind = inputKind(text);
     if (kind === 'empty') {
-      if (rerun && chosen.length && input.kind === 'photos') { sendPhotos(); return; }
+      if (chosen.length && input.kind === 'photos') { sendPhotos(); return; }  // Back from a photo review: Read sends the same photos
       show(status, message(urlOn ? 'Paste a web address or the recipe text first.' : 'Paste the recipe text first.', 'error'));
       area.focus();
       return;
@@ -112,49 +146,40 @@ export async function renderImport(root, ctx, params) {
       const c = urlCheck(text);
       if (c.error) { show(status, message(c.error, 'error')); area.focus(); return; }
       if (!noteOk()) return;
-      busy(true);
-      try {
-        input.kind = 'url';
-        input.url = c.url;
-        show(status, message('Claude is reading the page...'));
-        await read('url', (n) => api.recipeFromUrl(c.url, n));
-      } finally { busy(false); }
+      input.kind = 'url';
+      input.url = c.url;
+      await read('url', 'Claude is reading the page', (n, signal) => api.recipeFromUrl(c.url, n, signal));
       return;
     }
     if (!claudeOk) { splitLocal(true); return; }
     if (!noteOk()) return;
-    busy(true);
-    try {
-      input.kind = 'text';
-      show(status, message('Claude is reading the recipe...'));
-      await read('text', (n) => api.recipeFromText(text, n));
-    } finally { busy(false); }
+    input.kind = 'text';
+    await read('text', 'Claude is reading the recipe', (n, signal) => api.recipeFromText(text, n, signal));
   }
   async function sendPhotos() {
-    if (!chosen.length || !noteOk()) return;
-    busy(true);
+    if (gate.busy || !chosen.length || !noteOk()) return;
+    input.kind = 'photos';
+    const forms = new FormData();
     try {
-      input.kind = 'photos';
-      show(status, message('Preparing photos...'));
-      const forms = new FormData();
       for (let i = 0; i < chosen.length; i++) forms.append('images', await toJpeg(chosen[i]), 'recipe' + (i + 1) + '.jpg');
-      show(status, message('Claude is reading the recipe...'));
-      await read('photos', (n) => { if (n) forms.append('note', n); return api.recipeFromPhotos(forms); }, { photoFiles: chosen.slice() });  // offered as the recipe photo on review
-    } catch (e) { show(status, message(e.message, 'error')); } finally { busy(false); }
+    } catch (e) { show(status, message(e.message, 'error')); return; }
+    await read('photos', 'Claude is reading the photos', (n, signal) => { if (n) forms.append('note', n); return api.recipeFromPhotos(forms, signal); }, { photoFiles: chosen.slice() });  // offered as the recipe photo on review
   }
   area.addEventListener('keydown', (e) => { if (e.key === 'Enter' && inputKind(area.value) === 'url') { e.preventDefault(); readAny(); } });
 
+  // Import B11: the note sits above Read and Photos, because photos are read the moment they are picked.
   root.appendChild(h('section', { class: 'screen import' }, bar(ctx), h('h1', null, rerun ? RERUN_LABEL : 'Add Recipe'),
     rerun ? h('p', { class: 'sub' }, RERUN_TEXT) : null,
     h('label', { class: 'field', for: 'import-box' }, h('span', null, urlOn ? 'Web address or recipe text' : 'Recipe text'), area),
     help,
-    fileList, photoNote,
-    h('div', { class: 'row wrap import-acts' }, readBtn, photosBtn, cancelRerun),
-    splitBtn ? h('p', { class: 'import-alt' }, splitBtn) : null,
     claudeOk ? noteBox : null,
+    fileList, photoNote,
+    h('div', { class: 'row wrap import-acts' }, readBtn, photosBtn, stopBtn, cancelRerun),
+    splitBtn ? h('p', { class: 'import-alt' }, splitBtn) : null,
     status,
-    rerun ? null : h('p', { class: 'import-alt import-foods' }, h('button', { class: 'link-btn', type: 'button', onclick: () => ctx.newRecipe(true) }, 'Start From Foods'))));
+    rerun ? null : h('p', { class: 'import-alt import-foods' }, h('button', { class: 'link-btn', type: 'button', onclick: () => { input.text = ''; input.url = ''; input.note = ''; input.files = null; ctx.newRecipe(true); } }, 'Start From Foods'))));
   if (rerun) { noteBox.open = true; note.input.focus(); }
+  return () => { gone = true; gate.leave(); clearInterval(timer); };
 }
 
 // ---------- step 1: review ----------
@@ -175,6 +200,7 @@ export function renderReview(root, ctx) {
   const draft = ctx.flow.draft;
   if (!draft) { ctx.go('import', {}, true); return; }
   const status = h('div', { 'aria-live': 'polite' });
+  if (!String(draft.name || '').trim()) draft.name = fallbackName(draft.sourceUrl, new Date());  // Save is never blocked on a name
   const name = field('Recipe name', { value: draft.name, autocomplete: 'off' });
   name.input.addEventListener('input', () => { draft.name = name.input.value; });
   const servings = field('Servings', { value: draft.servings, inputmode: 'decimal', autocomplete: 'off' });
@@ -266,7 +292,7 @@ export function renderReview(root, ctx) {
   }
   const save = h('button', { class: 'btn primary review-save', type: 'button', onclick: async () => {
     const r = reviewBody(draft);
-    if (r.error) { show(status, message(r.error, 'error')); return; }
+    if (r.error) { show(status, message(r.error, 'error')); if (!String(draft.name || '').trim()) name.input.focus(); return; }
     save.disabled = true;
     show(status, message('Saving...'));
     let meal;
@@ -284,8 +310,8 @@ export function renderReview(root, ctx) {
   root.appendChild(h('section', { class: 'screen import review' }, bar(ctx), h('h1', null, 'Check the Recipe'),
     h('p', { class: 'sub' }, sentence('Check the amounts and units, tap a name to change it, then Save Recipe')),
     sourceNode(draft.sourceUrl),
-    warns.length ? h('ul', { class: 'warnings', role: 'alert' }, warns) : null,
-    h('div', { class: 'grid2 review-head' }, name, servings),
+    warns.length ? h('ul', { class: 'warnings' }, warns) : null,
+    h('div', { class: 'review-head' }, name, servings),
     h('h2', null, 'Ingredients'), list,
     h('button', { class: 'btn', type: 'button', onclick: () => { const r = blankRow(); draft.rows.push(r); openRow = r; paintRows(true); } }, 'Add Ingredient'),
     steps,

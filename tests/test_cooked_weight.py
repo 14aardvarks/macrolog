@@ -50,7 +50,8 @@ def test_brand_new_recipe_logs_by_grams_with_no_setup(a):
     m = a.post("/api/meals", json={"name": "Toast", "items": [{"food_id": bread["id"], "amount": 2, "unit": "slice"},
                                                             {"food_id": pb["id"], "amount": 2, "unit": "tbsp"}]}).json()
     assert m["yield"] is None and m["cooked"]["grams"] == 100 and m["cooked"]["source"] == "table"
-    assert m["log_start"] == {"amount": 100, "unit": "g"}  # no log yet: one serving's worth in grams
+    assert m["log_start"] == {"amount": 1, "unit": "serving"}  # no log yet: one serving (audit 2, list P2)
+    assert "g" in [p["unit"] for p in m["portions"]]  # grams still work with no setup
     g = a.post(f"/api/meals/{m['id']}/log", json={"amount": 25, "unit": "g"}).json()["group"]
     assert g["kcal"] == pytest.approx(370 / 4, abs=0.01)
 
@@ -86,7 +87,7 @@ def test_table_estimate_follows_ingredient_changes(a):
     assert m["cooked"]["grams"] == pytest.approx(420)
 
 
-def test_claude_estimate_stays_through_matching_and_goes_on_a_real_change(a):
+def test_claude_estimate_stays_through_matching_and_scales_with_a_real_change(a):
     m = imported(a)
     assert m["cooked"]["grams"] == 600 and whole(m) == 600 and m["matched"] == 0  # unmatched rows add no nutrition, the pot still weighs 600 g
     m = matched(a, m, food(a, SEITAN))
@@ -94,9 +95,11 @@ def test_claude_estimate_stays_through_matching_and_goes_on_a_real_change(a):
     m = a.patch(f"/api/meals/{m['id']}/items/{m['items'][0]['id']}", json={"food_id": None}).json()
     assert m["cooked"]["source"] == "claude"  # unmatching changes nothing in the pot
     m = matched(a, m, food(a, SEITAN), amount=300)
-    m = matched(a, m, food(a, SEITAN), amount=450)  # a new amount on a counted row
-    assert m["cooked"] == {"grams": 450.0, "set": False, "source": "table", "estimate": 450.0, "estimate_source": "table"}
-    for change in ("add", "delete", "skip", "uncounted"):
+    m = matched(a, m, food(a, SEITAN), amount=450)  # a new amount on a counted row: Claude's weight scales (audit 2, screen B4)
+    assert m["cooked"]["source"] == "claude" and m["cooked"]["grams"] == pytest.approx(900, abs=0.2)
+    m = matched(a, m, food(a, SEITAN), amount=300)  # and changing it back lands on the same weight again
+    assert m["cooked"]["source"] == "claude" and m["cooked"]["grams"] == pytest.approx(600, abs=0.2)
+    for change in ("add", "delete", "skip", "uncounted"):  # rows that count nothing move nothing
         m = imported(a)
         mid = m["id"]
         if change == "add":
@@ -109,7 +112,7 @@ def test_claude_estimate_stays_through_matching_and_goes_on_a_real_change(a):
             matched(a, m, food(a, SEITAN))
             r = a.delete(f"/api/meals/{mid}/uncounted")
         assert r.status_code == 200, (change, r.text)
-        assert r.json()["cooked"]["source"] != "claude", change
+        assert r.json()["cooked"]["source"] == "claude" and r.json()["cooked"]["grams"] == 600, change
 
 
 def test_old_recipes_with_a_yield_keep_working(a):
@@ -132,18 +135,19 @@ def test_old_recipes_with_a_yield_keep_working(a):
     assert a.get(url).json()["log_start"] == {"amount": 1, "unit": "cup"}  # the last log of it, in its own unit
 
 
-def test_log_start_remembers_the_last_log_then_my_last_grams(a, b):
+def test_log_start_is_each_recipes_own_last_log_never_another_recipes(a, b):
+    # Audit 2, list B2: one 68 g log once made almost every other recipe start at 68 g
     bread = food(a, BREAD)
     mk = lambda c, n: c.post("/api/meals", json={"name": n, "items": [{"food_id": bread["id"], "amount": 4, "unit": "slice"}]}).json()
     one, two = mk(a, "One"), mk(a, "Two")
-    assert one["log_start"] == {"amount": 136, "unit": "g"}  # 4 slices, 1 serving
+    assert one["log_start"] == {"amount": 1, "unit": "serving"}
     a.post(f"/api/meals/{one['id']}/log", json={"amount": 68, "unit": "g"})
-    assert a.get(f"/api/meals/{two['id']}").json()["log_start"] == {"amount": 68, "unit": "g"}  # my last grams
+    assert a.get(f"/api/meals/{two['id']}").json()["log_start"] == {"amount": 1, "unit": "serving"}  # never my grams from another recipe
     a.post(f"/api/meals/{two['id']}/log", json={"amount": 1, "unit": "serving"})
     assert a.get(f"/api/meals/{two['id']}").json()["log_start"] == {"amount": 1, "unit": "serving"}  # remembered per recipe
     assert a.get(f"/api/meals/{one['id']}").json()["log_start"] == {"amount": 68, "unit": "g"}
     a.patch(f"/api/meals/{one['id']}", json={"shared": True})
-    assert b.get(f"/api/meals/{one['id']}").json()["log_start"] == {"amount": 136, "unit": "g"}  # my own logs only
+    assert b.get(f"/api/meals/{one['id']}").json()["log_start"] == {"amount": 1, "unit": "serving"}  # my own logs only
 
 
 def test_cooked_factor_table():

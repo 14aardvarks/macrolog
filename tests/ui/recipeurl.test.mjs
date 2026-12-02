@@ -7,7 +7,7 @@ test('urlCheck mirrors the server: http or https with a host, no credentials, no
   assert.deepEqual(urlCheck('  https://example.com/pancakes?x=1#top '), { url: 'https://example.com/pancakes?x=1#top' });
   assert.deepEqual(urlCheck('HTTP://Example.com'), { url: 'HTTP://Example.com' });
   assert.deepEqual(urlCheck('https://example.com:8080/a'), { url: 'https://example.com:8080/a' });
-  const bad = ['', '   ', 'example.com/r', 'ftp://example.com', 'javascript:alert(1)', 'file:///etc/passwd', 'https://', 'https://:80/',
+  const bad = ['', '   ', 'ftp://example.com', 'javascript:alert(1)', 'file:///etc/passwd', 'https://', 'https://:80/',
     'https://user:pw@example.com', 'https://user@example.com', 'https://example.com/a b', 'https://example.com/\u0000',
     'https://example.com/\u007f', 'https://example.com/<x>', 'https://example.com/' + 'a'.repeat(URL_MAX)];
   for (const b of bad) assert.ok(urlCheck(b).error, JSON.stringify(b));
@@ -16,6 +16,11 @@ test('urlCheck mirrors the server: http or https with a host, no credentials, no
   assert.equal(long.length, URL_MAX);
   assert.deepEqual(urlCheck(long), { url: long });
   assert.match(urlCheck('https://u:p@x.org').error, /user name or password/);
+  // Audit 2 import B8 and B9: Claude's fetch tool reads 250 characters at most, refused before anything is sent; bare addresses get https.
+  assert.equal(URL_MAX, 250);
+  assert.match(urlCheck('https://example.com/' + 'a'.repeat(260)).error, /up to 250 characters\. Paste the recipe text instead\./);
+  assert.deepEqual(urlCheck('www.example.com/pancakes'), { url: 'https://www.example.com/pancakes' });
+  assert.deepEqual(urlCheck('example.com/r'), { url: 'https://example.com/r' });
   for (const b of bad) assert.equal(sentence(urlCheck(b).error), urlCheck(b).error);
 });
 
@@ -54,6 +59,10 @@ test('Add Recipe has one box: a lone web address reads as a URL, anything else a
   assert.equal(inputKind(null), 'empty');
   assert.equal(inputKind('https://a.com/x\n2 cups flour'), 'text');  // text that starts with a link stays text
   assert.equal(inputKind('2 cups flour'), 'text');
-  assert.equal(inputKind('example.com/pancakes'), 'text');
+  assert.equal(inputKind('example.com/pancakes'), 'url');  // audit 2 import B9: bare addresses are addresses
+  assert.equal(inputKind('www.example.com/pancakes'), 'url');
+  assert.equal(inputKind('www.example.com'), 'url');
+  assert.equal(inputKind('1/2 cup flour'), 'text');
+  assert.equal(inputKind('salt.'), 'text');
   assert.equal(inputKind('ftp://a.com/x'), 'text');
 });

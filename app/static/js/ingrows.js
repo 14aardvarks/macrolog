@@ -27,7 +27,8 @@ export function ingredientSection(meal, ctx, opts) {
   const o = opts || {};
   const st = o.st || { enabled: false };
   const edit = o.edit !== false;
-  const aiOn = edit && !!(st && st.enabled && !(st.features && st.features.recipe === false));
+  // Audit 2, match B7: at the monthly cap With Claude and Ask Claude are hidden (they could only end in the limit message).
+  const aiOn = edit && !!(st && st.enabled && !(st.features && st.features.recipe === false)) && !(typeof st.remaining === 'number' && st.remaining <= 0);
   const props = ctx.flow.proposals(meal.id);  // suggestions waiting for Accept, kept for the session (the finder and back keep them)
   const marks = ctx.flow.marks(meal.id);  // rows accepted this session from an earlier recipe's match: { id: true }
   const busy = {};  // item id -> 'search' | 'claude' while that row's request runs
@@ -337,7 +338,7 @@ export function ingredientSection(meal, ctx, opts) {
           tag ? [' ', tag] : item.estimated && state !== 'check' ? h('span', { class: 'src-est', title: 'From ' + (ESTIMATE_SOURCES[item.estimate_source] || ESTIMATE_SOURCES.guess) }, ' Estimated Conversion') : null),
         state === 'check' ? h('span', { class: 'check-reason' }, checkReasonLine(item.check_reason, (item.src && item.src.unit) || item.unit)) : null);
     }
-    if (state === 'skipped') return h('span', { class: 'ing-state' }, chip);
+    if (state === 'skipped' || state === 'reference') return h('span', { class: 'ing-state' }, chip);
     const reason = item.src ? weightReasonLine(item.src.weight_reason, item.src.unit) : '';  // a count no typical weight knows (issue #55)
     return h('span', { class: 'ing-state' }, chip, p && !p.food ? h('span', { class: 'sub' }, ' ' + sentence(p.note || 'No match found')) : null,
       item.src && item.src.estimated && !p ? h('span', { class: 'src-est' }, ' Estimated') : null,
@@ -348,13 +349,15 @@ export function ingredientSection(meal, ctx, opts) {
     const state = rowState(item, p);
     const line = rowLine(item);
     const lineId = 'ing-line-' + item.id;
-    const folded = isCollapsed(state, view.details) && panel !== item.id && !busy[item.id];
+    const folded = isCollapsed(state, view.details, item) && panel !== item.id && !busy[item.id];
     const open = panel === item.id;
     const li = h('li', { class: 'ing-row state-' + state + (folded ? ' folded' : ''), id: 'ing-' + item.id, tabindex: '-1' });
     const text = [h('span', { class: 'ing-line', id: lineId }, line.head, line.note ? h('span', { class: 'ing-note' }, ', ' + line.note) : null)];
     if (folded) {
       const m = collapsedMarks(item, state, marks[item.id]);
       if (m.length) text.push(h('span', { class: 'ing-marks' }, ' ' + m.join(' · ')));
+      // Audit 2, match P3: every folded counted line shows its calories, so a wrong match stands out without Show Details
+      if (state === 'accepted' && item.kcal != null) text.push(h('span', { class: 'ing-kcal' }, fmtNum(item.kcal, 0) + ' kcal'));
     }
     const lineBtn = edit
       ? h('button', { class: 'ing-open', type: 'button', 'aria-expanded': open ? 'true' : 'false', 'aria-controls': 'ing-panel-' + item.id,
@@ -434,7 +437,7 @@ export function ingredientSection(meal, ctx, opts) {
       addRow0.hidden = false;
       paint(added);
       const item = itemOf(added);
-      if (item && meal.items.some((it) => it.food)) searchRow(item);
+      if (item && rowState(item) === 'unmatched' && meal.items.some((it) => it.food)) searchRow(item);
       else say('Added ' + row.text + '. Tap the line to find a food.');
     } catch (e) { fail(e); }
   }

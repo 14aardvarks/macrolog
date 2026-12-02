@@ -22,7 +22,7 @@ def save(env):
 def test_save_recipe_keeps_every_line_unmatched_with_its_parts(env):
     m = save(env)
     assert (m["name"], m["servings"], m["steps"], m["source_url"]) == ("Stew", 4, ["Mix.", "Cook."], "https://example.com/stew")
-    assert (m["matched"], m["needed"], m["complete"], m["kcal"]) == (0, 4, False, 0)
+    assert (m["matched"], m["needed"], m["references"], m["complete"], m["kcal"]) == (0, 3, 1, False, 0)  # salt to taste is a reference line
     srcs = [i["src"] for i in m["items"]]
     assert [(s["amount"], s["unit"], s["name"], s["note"]) for s in srcs] == [(1.5, "cup", "flour", "sifted"), (1, "can", "black beans", "15 oz"),
                                                                             (2, "tbsp", "butter", None), (None, None, "salt", "to taste")]
@@ -40,7 +40,7 @@ def test_one_row_plus_then_accept_counts_only_that_row(env):
     (p,) = r.json()["proposals"]
     assert p["item_id"] == butter["id"] and p["food"]["name"] == "Butter, salted" and (p["amount"], p["unit"]) == (2, "tbsp")
     m2 = env["c"].patch(f"/api/meals/{m['id']}/items/{butter['id']}", json={"food_id": p["food"]["id"], "amount": p["amount"], "unit": p["unit"]}).json()
-    assert (m2["matched"], m2["needed"], m2["complete"]) == (1, 4, False)
+    assert (m2["matched"], m2["needed"], m2["complete"]) == (1, 3, False)
     assert m2["kcal"] == 200 and m2["per_serving"]["kcal"] == 50  # partial totals: the matched row only
     others = [i for i in m2["items"] if i["id"] != butter["id"]]
     assert all(i["food"] is None for i in others) and others[0]["src"]["note"] == "sifted"
@@ -87,3 +87,16 @@ def test_review_rows_have_amount_unit_name_note_and_no_matching_ui():
         assert part in review
     for gone in ("review-line-input", "lineRow", "Use Grams", "Meal Tags", "chips("):
         assert gone not in review
+
+
+def test_remove_then_undo_round_trips_the_row_as_get_gives_it(env):
+    # Audit 2, match B1: the row's src from GET (with the derived weight_reason) is accepted back by POST items, so Undo restores it.
+    m = save(env)
+    beans = m["items"][1]
+    assert "weight_reason" in beans["src"]
+    env["c"].delete(f"/api/meals/{m['id']}/items/{beans['id']}")
+    r = env["c"].post(f"/api/meals/{m['id']}/items", json={"position": 1, "src": beans["src"]})
+    assert r.status_code == 200, r.text
+    back = r.json()
+    assert [i["src"]["name"] for i in back["items"]] == ["flour", "black beans", "butter", "salt"]
+    assert (back["items"][1]["src"]["pkg_amount"], back["items"][1]["src"]["pkg_unit"]) == (15, "oz")

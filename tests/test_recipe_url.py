@@ -98,7 +98,7 @@ def test_import_url_returns_a_draft_with_its_source(env):
     assert body["recipe"]["name"] == "Pancakes" and body["recipe"]["servings"] == 4
     assert [(i["amount"], i["unit"], i["name"]) for i in body["recipe"]["ingredients"]] == [(1.5, "cup", "flour"), (100, "g", "egg")]
     assert body["recipe"]["steps"] == ["Mix.", "Cook."] and body["recipe"]["source_url"] == URL
-    assert body["warnings"] == ["Claude's note: Clear."]
+    assert body["warnings"] == []
     assert body["used_this_month"] == 1 and body["input_tokens"] == 4200 and body["key_source"] == "global"
     with db.conn() as c:
         assert c.execute("SELECT COUNT(*) FROM meals").fetchone()[0] == 0  # nothing saved
@@ -229,8 +229,15 @@ def test_bad_urls_are_refused_before_any_request(env, body):
 
 
 def test_long_but_allowed_url_is_sent(env):
-    url = "https://example.com/" + "a" * (2000 - len("https://example.com/"))
+    url = "https://example.com/" + "a" * (250 - len("https://example.com/"))
     assert post(env["c"], url).status_code == 200
+
+
+def test_url_over_the_fetch_limit_is_refused_before_any_request(env):
+    # Audit 2, import B8: the fetch tool reads 250 characters at most, so a longer address is never paid for.
+    r = post(env["c"], "https://example.com/" + "a" * 260)
+    assert r.status_code == 422 and "250 characters" in r.json()["detail"]
+    assert env["requests"] == [] and usage_count() == 0
 
 
 # ---------- fetch trouble, no recipe, size limit ----------

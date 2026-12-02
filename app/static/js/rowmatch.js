@@ -1,19 +1,21 @@
 // Pure helpers for matching ingredients on the recipe screen (v77, issue #49). No DOM access, safe to import from node.
 // The recipe is saved first with every ingredient unmatched; each row is then matched in place, one compact line per ingredient.
-import { qtyText, unitWord, fmtNum, sentence, matchedAmountText } from './util.js';
-import { unmatchedIds, MATCH_MAX, PREVIOUS_CUE } from './recipeimport.js';
+import { qtyText, unitWord, fmtNum, sentence, matchedAmountText, shownAmount } from './util.js';
+import { unmatchedIds, MATCH_MAX, PREVIOUS_CUE, isReference } from './recipeimport.js';
 
 // ---------- row state machine ----------
 // unmatched: no food and no suggestion waiting. suggested: a suggestion with a food waits for Accept or Change. accepted: a food is
 // attached and counts. check: a food is attached but its amount still needs a look (Check Amount, counts for nothing yet).
 // skipped: left out on purpose. The state is always worked out from the saved row and the waiting suggestion, never stored.
-export const ROW_STATES = ['unmatched', 'suggested', 'accepted', 'check', 'skipped'];
+// reference: a line with no amount (salt to taste), a plain line Match leaves alone (audit 2).
+export const ROW_STATES = ['unmatched', 'suggested', 'accepted', 'check', 'skipped', 'reference'];
 
 export function rowState(item, proposal) {
   if (!item) return 'unmatched';
   if (item.skipped) return 'skipped';
   if (item.food) return item.check ? 'check' : 'accepted';
-  return proposal && proposal.food ? 'suggested' : 'unmatched';
+  if (proposal && proposal.food) return 'suggested';
+  return isReference(item) ? 'reference' : 'unmatched';
 }
 
 // What each state offers (phase 4, audit P6): the buttons on the row and the actions of its one panel. Tapping a row's line opens
@@ -30,6 +32,7 @@ export function rowActions(state, opts) {
     case 'accepted': return { row: [], panel: tail(['amount', 'search', 'scan', 'find', 'skip', 'remove']) };
     case 'check': return { row: ['amount'], panel: tail(['amount', 'search', 'scan', 'find', 'skip', 'remove']) };
     case 'skipped': return { row: [], panel: tail(['unskip', 'remove']) };
+    case 'reference': return { row: [], panel: tail(['search', ...claude, 'scan', 'find', 'skip', 'remove']) };
     default: return { row: ['open'], panel: tail(['search', ...claude, 'scan', 'find', 'skip', 'remove']) };
   }
 }
@@ -46,12 +49,16 @@ export function rowChip(state) {
   if (state === 'check') return 'Check Amount';
   if (state === 'skipped') return 'Skipped';
   if (state === 'suggested') return 'Suggested';
+  if (state === 'reference') return 'No Amount';
   return 'Not Matched';
 }
 
 // Issue #59: a matched or skipped row is one plain line ("2 cup flour") unless Show Details is on; rows that need a look
 // (not matched, suggested, Check Amount) stay open with their chip and details.
-export const isCollapsed = (state, details) => !details && (state === 'accepted' || state === 'skipped');
+// Audit 2, match P3: an accepted row counted from the 1 g per ml guess stays open, so a wrong weight is seen. A line with no amount
+// folds like a matched one.
+export const isGuess = (item) => !!(item && item.food && item.estimated && item.estimate_source === 'guess');
+export const isCollapsed = (state, details, item) => !details && (state === 'skipped' || state === 'reference' || (state === 'accepted' && !isGuess(item)));
 
 // The small words after a collapsed line, so nothing important hides: Skipped, Estimated, From Previous Recipe (accepted this visit
 // from an earlier recipe's match).
@@ -65,7 +72,7 @@ export function collapsedMarks(item, state, previous) {
 export const PREVIOUS_MARK = PREVIOUS_CUE;
 
 // Show Details appears only when at least one row is collapsed (or the details are on).
-export const collapsibleCount = (items, props) => (items || []).filter((it) => isCollapsed(rowState(it, props && props[it.id]), false)).length;
+export const collapsibleCount = (items, props) => (items || []).filter((it) => isCollapsed(rowState(it, props && props[it.id]), false, it)).length;
 
 // The line as the recipe says it: { head: "1 1/2 cup flour", note: "sifted" }. A row built in the app has no imported line and
 // uses its food name and amount.
@@ -74,6 +81,8 @@ export function rowLine(item) {
   const join = (amount, unit, name) => [amount == null ? '' : qtyText(Number(amount), unit || ''), unit === 'count' || !unit ? '' : unitWord(unit, Number(amount)), name]
     .filter((x) => x !== '' && x != null).join(' ');
   if (src && (src.name || src.text)) {
+    const fixed = shownAmount(item);  // the amount the person fixed shows, not the old line (audit 2, screen B1)
+    if (fixed && src.name) return { head: join(fixed.amount, fixed.unit, src.name), note: src.note || '' };
     if (src.name) return { head: join(src.amount, src.unit, src.name), note: src.note || '' };
     return { head: src.text, note: '' };
   }
@@ -142,7 +151,7 @@ export function matchDoneText(items, props) {
   let n = 0;
   for (const it of items || []) {
     const s = rowState(it, props && props[it.id]);
-    if (s === 'skipped') continue;
+    if (s === 'skipped' || s === 'reference') continue;
     n += 1;
     if (s === 'accepted') food += 1;
     else if (s === 'check') { food += 1; look += 1; } else if (s === 'suggested') look += 1;
@@ -184,10 +193,16 @@ export function matchedLine(meal, props) {
   return meal.skipped ? t + ', ' + meal.skipped + ' skipped' : t;
 }
 
-// The body that puts a removed row back at its place (POST /api/meals/{id}/items), for Undo after Remove.
+// The body that puts a removed row back at its place (POST /api/meals/{id}/items), for Undo after Remove. Only the keys the route
+// takes go back (audit 2, match B1: GET adds the derived weight_reason, which the route refused, so Undo lost the row).
+const SRC_SEND = ['text', 'amount', 'unit', 'name', 'note', 'pkg_amount', 'pkg_unit', 'was_amount', 'was_unit', 'estimated', 'est_source'];
 export function restoreRowBody(item, position) {
   const out = { position };
-  if (item.src) out.src = { ...item.src };
+  if (item.src) {
+    out.src = {};
+    SRC_SEND.forEach((k) => { if (item.src[k] !== undefined) out.src[k] = item.src[k]; });
+    if (!out.src.estimated) { delete out.src.estimated; delete out.src.est_source; }
+  }
   if (item.food_id != null) { out.food_id = item.food_id; out.amount = item.amount; out.unit = item.unit; if (item.check) out.check = true; }
   if (item.skipped) out.skipped = true;
   return out;

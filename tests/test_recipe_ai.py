@@ -83,7 +83,8 @@ def test_import_text_returns_a_clean_draft(env):
     assert body["recipe"]["name"] == "Pancakes" and body["recipe"]["servings"] == 4
     assert [(i["amount"], i["unit"], i["name"]) for i in body["recipe"]["ingredients"]] == [(1.5, "cup", "flour"), (100, "g", "egg"), (None, None, "salt")]  # a stray count becomes grams (issue #55)
     assert body["recipe"]["ingredients"][2]["note"] == "to taste"
-    assert body["warnings"] == ["Claude's note: Clear."]
+    assert body["warnings"] == []  # "Clear." is no warning (audit 2, import B10)
+    assert "stop_reason" not in body
     assert body["used_this_month"] == 1 and body["input_tokens"] == 900 and body["key_source"] == "global"
     sent = env["requests"][0]
     text = sent["messages"][0]["content"][0]["text"]
@@ -121,11 +122,38 @@ def test_import_upstream_failure_releases_the_reservation(env):
     assert usage_count() == 1  # Claude answered, so the request counts
 
 
-def test_import_with_no_ingredients_warns(env):
+def test_import_with_no_ingredients_stays_on_the_input(env):
+    # Audit 2, import B6: text or photos with no recipe answer 422 like a web address, instead of an empty review.
     env["reply"] = reply(recipe_ai.IMPORT_TOOL_NAME, {"name": None, "servings": -2, "ingredients": [], "confidence": ""})
-    body = env["c"].post("/api/recipes/import/text", json={"text": "hello"}).json()
-    assert body["recipe"] == {"name": "", "servings": None, "ingredients": [], "steps": [], "cooked_g": None}
-    assert "no ingredients" in body["warnings"][0]
+    r = env["c"].post("/api/recipes/import/text", json={"text": "hello"})
+    assert r.status_code == 422 and "found no recipe in that text" in r.json()["detail"]
+    assert usage_count() == 1  # Claude answered, so the request counts
+    files = [("images", ("a.jpg", JPEG, "image/jpeg"))]
+    r = env["c"].post("/api/recipes/import/photos", files=files)
+    assert r.status_code == 422 and "found no recipe in those photos" in r.json()["detail"]
+    recipe, warnings = recipe_ai.clean_recipe({"name": None, "servings": -2, "ingredients": [], "confidence": ""})
+    assert recipe == {"name": "", "servings": None, "ingredients": [], "steps": [], "cooked_g": None}
+    assert "no ingredients" in warnings[0]
+
+
+def test_import_cut_off_at_max_tokens_warns(env):
+    # Audit 2, import B5: a reply stopped at max_tokens is shown with a warning, never as a complete recipe.
+    data = {"name": "Stew", "servings": 4, "confidence": "", "steps": [], "cooked_g": 0, "ingredients": [
+        {"text": "1 cup rice", "amount": 1, "unit": "cup", "name": "rice", "note": None, "estimated": False},
+        {"text": "2 cups water", "amount": 2, "unit": "cup", "name": "water", "note": None, "estimated": False}]}
+    env["reply"] = dict(reply(recipe_ai.IMPORT_TOOL_NAME, data), stop_reason="max_tokens")
+    body = env["c"].post("/api/recipes/import/text", json={"text": "stew"}).json()
+    assert body["warnings"][0] == "Claude's answer was cut off after 2 ingredients. Check the list or read again."
+    assert "stop_reason" not in body
+    env["reply"] = {"content": [{"type": "text", "text": "..."}], "stop_reason": "max_tokens", "usage": {"input_tokens": 1, "output_tokens": 1}}
+    r = env["c"].post("/api/recipes/import/text", json={"text": "stew"})
+    assert r.status_code == 502 and "cut off" in r.json()["detail"]
+
+
+def test_clear_confidence_notes_are_not_warnings():
+    for note in ["The recipe was clear and complete.", "Clear.", "None", "Recipe is clear."]:
+        assert recipe_ai.clean_recipe({"ingredients": [{"name": "rice", "amount": 1, "unit": "cup"}], "confidence": note})[1] == [], note
+    assert recipe_ai.clean_recipe({"ingredients": [{"name": "rice", "amount": 1, "unit": "cup"}], "confidence": "The photo is blurry."})[1] == ["Claude's note: The photo is blurry."]
 
 
 def test_import_photos(env):

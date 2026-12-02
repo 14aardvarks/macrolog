@@ -251,5 +251,11 @@ def test_list_carries_what_the_recipe_cards_show(env):
     for key in ("name", "servings", "per_serving", "items", "needed", "matched", "skipped", "complete", "meals", "photo", "owner", "mine", "can_edit", "shared"):
         assert key in got, key
     assert set(got["per_serving"]) >= {"kcal", "protein"}
-    assert len(got["items"]) == 2 and got["needed"] == 2 and got["matched"] == 1
+    assert len(got["items"]) == 2 and got["needed"] == 1 and got["references"] == 1 and got["matched"] == 1  # butter to taste: a reference line
+    # Audit 2 (list B7): the light list for the Recipes tab and Add has every card field but no ingredient rows
+    slim = {x["id"]: x for x in env["b"].get("/api/meals", params={"owner": "all", "view": "list"}).json()["meals"]}[m["id"]]
+    assert "items" not in slim and slim["item_count"] == 2
+    assert "steps" not in slim
+    assert {k: v for k, v in got.items() if k not in ("items", "steps")} == {k: v for k, v in slim.items() if k != "item_count"}
+    assert env["b"].get("/api/meals", params={"view": "nope"}).status_code == 400
     assert got["mine"] is False and got["can_edit"] is False and got["owner"]["name"] == "Ann"

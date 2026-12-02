@@ -45,3 +45,12 @@ def test_damaged_stored_secret_refuses_to_start(monkeypatch, tmp_path):
 def test_long_secret_key_starts(monkeypatch):
     monkeypatch.setenv("SECRET_KEY", "x" * 32)
     assert main.create_app().title == "Macrolog"
+
+
+def test_responses_are_gzipped(monkeypatch, tmp_path):
+    # Audit 2 (list B7): JSON lists compress about 10 to 1
+    from starlette.middleware.gzip import GZipMiddleware
+    monkeypatch.setenv("SECRET_KEY", "x" * 40)
+    monkeypatch.setenv("DB_PATH", str(tmp_path / "t.db"))
+    app = main.create_app()
+    assert any(m.cls is GZipMiddleware for m in app.user_middleware)

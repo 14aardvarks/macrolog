@@ -45,7 +45,7 @@ def test_service_worker_waits_for_the_update_banner():
     install = re.search(r"addEventListener\('install'.*?\n\}\);", sw, re.S).group(0)
     assert "skipWaiting" not in install
     assert "SKIP_WAITING" in sw and "self.skipWaiting()" in sw
-    assert "macrolog-shell-v106" in sw and "'/js/update.js'" in sw
+    assert "macrolog-shell-v107" in sw and "'/js/update.js'" in sw
     assert (STATIC / "js" / "update.js").is_file()
 
 
@@ -94,7 +94,7 @@ def test_photo_modules_are_in_the_shell_and_photos_are_never_cached():
 def test_recipe_cards_module_is_in_the_shell():
     sw = (STATIC / "sw.js").read_text()
     assert "'/js/recipecards.js'" in sw and (STATIC / "js" / "recipecards.js").is_file()
-    assert "macrolog-shell-v106" in sw
+    assert "macrolog-shell-v107" in sw
 
 
 def test_recipe_first_modules_are_in_the_shell_and_the_old_match_screen_is_gone():
@@ -118,3 +118,22 @@ def test_phase4_recipe_rows_have_one_panel_and_keep_their_match():
     view = (STATIC / "js" / "recipes.js").read_text()
     assert "'Save Serving Size'" not in view + (STATIC / "js" / "servingsize.js").read_text()
     assert "api.deleteGroup(g.group_id)" in view  # a one tap log is undone from the toast
+
+
+def test_audit2_recipes_phase4b():
+    """Audit 2 (phase 4b): one read at a time tied to the import screen, Logged toasts always with Undo, steps edited in place,
+    no empty photo band, Cooked Weight on its own line, recipes found on Add as you type, and the light recipe list."""
+    flow = (STATIC / "js" / "recipeflow.js").read_text()
+    assert "readGate()" in flow and "gate.leave()" in flow and "role: 'alert'" not in flow
+    assert flow.index("claudeOk ? noteBox : null") < flow.index("import-acts")  # the note sits above Read and Photos
+    view = (STATIC / "js" / "recipes.js").read_text()
+    assert "showPhotoPrompt(rec)) return;" not in view and "label: 'Add Photo'" in view
+    assert "'Edit Steps'" not in view and "'Save Steps'" not in view and "'Add Step'" in view
+    assert "{ key: 'size', label: 'Cooked Weight' }" not in view and "cooked-own-line" in view
+    assert "parseAmount(" in view and "servingsBox.focus()" not in view
+    app = (STATIC / "js" / "app.js").read_text()
+    assert "matchesQuery(m.name, text)" in app and "!r.length && !recs.length && remote" in app and "api.mealList()" in app
+    photo = (STATIC / "js" / "photo.js").read_text()
+    assert "box.hidden = !p;" in photo and "Remove Photo to use the link" not in photo
+    css = (STATIC / "style.css").read_text()
+    assert ".ing-kcal" in css and ".steps-live" in css
