@@ -1074,22 +1074,76 @@ def copy_group(group_id: int, user: CurrentUser, body: dict | None = Body(None))
     with db.conn() as c:
         g = own_group(c, uid, group_id)
         meal = pick(body["meal"], MEALS, "meal", nullable=True) if "meal" in body else g["meal"]
-        amount, unit, frac = portion_body(g, body)
-        k = frac / g["fraction"] if g["fraction"] else 1.0
-        rows = c.execute("SELECT * FROM entries WHERE user_id=? AND group_id=? AND food_id IS NOT NULL ORDER BY id", (uid, group_id)).fetchall()
-        # an ingredient of someone else's shared recipe comes back for me only (see log_entry)
-        revive = not c.execute("SELECT 1 FROM meals WHERE id=? AND user_id<>?", (g["meal_id"], uid)).fetchone()
-        gid = new_group(c, uid, day, meal, g["meal_id"], g["name"], amount, unit, frac, group_portions(g))
-        for row in rows:
-            try:
-                log_entry(c, uid, need_food(c, row["food_id"], uid), round(row["amount"] * k, 4), row["unit"], day, meal, gid, revive)
-            except (ValueError, HTTPException):
-                continue  # a food whose unit can no longer be reached is left out
-        if not c.execute("SELECT 1 FROM entries WHERE group_id=?", (gid,)).fetchone():
+        gid = copy_group_rows(c, uid, g, day, meal, body)
+        if gid is None:
             raise bad("Nothing in this recipe log can be logged again.")
-        if meal and g["meal_id"] is not None:
-            count_log(c, uid, g["meal_id"], meal)
         return group_out(c, uid, gid)
+
+
+def copy_group_rows(c, uid: int, g, day: str, meal, body: dict | None = None) -> int | None:
+    """Log recipe log g again on day and meal as one new group (at body's amount and unit of its portions, else its own).
+    Returns the new group id, or None when no ingredient could be logged (nothing is left behind then)."""
+    amount, unit, frac = portion_body(g, body or {})
+    k = frac / g["fraction"] if g["fraction"] else 1.0
+    rows = c.execute("SELECT * FROM entries WHERE user_id=? AND group_id=? AND food_id IS NOT NULL ORDER BY id", (uid, g["id"])).fetchall()
+    # an ingredient of someone else's shared recipe comes back for me only (see log_entry)
+    revive = not c.execute("SELECT 1 FROM meals WHERE id=? AND user_id<>?", (g["meal_id"], uid)).fetchone()
+    gid = new_group(c, uid, day, meal, g["meal_id"], g["name"], amount, unit, frac, group_portions(g))
+    for row in rows:
+        try:
+            log_entry(c, uid, need_food(c, row["food_id"], uid), round(row["amount"] * k, 4), row["unit"], day, meal, gid, revive)
+        except (ValueError, HTTPException):
+            continue  # a food whose unit can no longer be reached is left out
+    if not c.execute("SELECT 1 FROM entries WHERE group_id=?", (gid,)).fetchone():
+        c.execute("DELETE FROM entry_groups WHERE id=?", (gid,))
+        return None
+    if meal and g["meal_id"] is not None:
+        count_log(c, uid, g["meal_id"], meal)
+    return gid
+
+
+@router.post("/entries/copy-meal")
+def copy_meal(user: CurrentUser, body: dict = Body(...)):
+    """Log All (v91): every entry of one meal of from_day (default the day before day) logged again on day, to the same meal
+    unless to_meal is given. meal null means the entries with no meal. Single foods are logged at their own amount and unit
+    (like POST /api/entries), recipe logs again as one group each (like POST /api/entry-groups/{id}/copy). Foods that are gone or
+    hidden are left out. Answers what was made, so the client can offer Undo by deleting it."""
+    day = day_str(body.get("day"))
+    src = day_str(body.get("from_day")) if body.get("from_day") else (date.fromisoformat(day) - timedelta(days=1)).isoformat()
+    meal = pick(body.get("meal"), MEALS, "meal", nullable=True)
+    to = pick(body["to_meal"], MEALS, "to_meal", nullable=True) if "to_meal" in body else meal
+    uid = user["id"]
+    entries, groups = [], []
+    with db.conn() as c:
+        rows = c.execute("SELECT * FROM entries WHERE user_id=? AND day=? AND meal IS ? ORDER BY id", (uid, src, meal)).fetchall()
+        seen = set()
+        for r in rows:
+            gid = r["group_id"]
+            if gid is not None:
+                if gid in seen:
+                    continue
+                seen.add(gid)
+                g = c.execute("SELECT * FROM entry_groups WHERE id=? AND user_id=?", (gid, uid)).fetchone()
+                if g is None:
+                    continue
+                new = copy_group_rows(c, uid, g, day, to)
+                if new is not None:
+                    groups.append(new)
+                continue
+            if r["food_id"] is None or not c.execute(f"SELECT 1 FROM foods f WHERE f.id=? AND {VISIBLE} AND f.id NOT IN "
+                                                     "(SELECT food_id FROM hidden_foods WHERE user_id=?)", (r["food_id"], uid, uid)).fetchone():
+                continue  # a deleted or hidden food stays out, as on Yesterday
+            try:
+                f = need_food(c, r["food_id"], uid)
+                amount, unit = check_amount_unit(f, r["amount"], r["unit"] or "")
+            except (ValueError, HTTPException):
+                continue
+            entries.append(log_entry(c, uid, f, amount, unit, day, to)["id"])
+        if not entries and not groups:
+            raise bad("Nothing from that meal can be logged again.")
+        kcal = c.execute(f"SELECT COALESCE(SUM(kcal),0) AS k FROM entries WHERE user_id=? AND (id IN ({','.join('?' * len(entries)) or 'NULL'}) "
+                         f"OR group_id IN ({','.join('?' * len(groups)) or 'NULL'}))", (uid, *entries, *groups)).fetchone()["k"]
+    return {"day": day, "meal": to, "entries": entries, "groups": groups, "count": len(entries) + len(groups), "kcal": r1(kcal)}
 
 
 # ---------- goals, settings and the day view ----------
@@ -1365,10 +1419,12 @@ def logged_meals(c, uid: int) -> dict:
 
 
 @router.get("/quick/recent")
-def quick_recent(user: CurrentUser, meal: str | None = None):
+def quick_recent(user: CurrentUser, meal: str | None = None, limit: int = 20):
     """Recently logged foods, newest first. With meal (breakfast..dessert) only foods the user logged as that meal, plus foods
     never logged with a meal (they show under every meal, like untagged favorites). No meal or all keeps every food.
-    Items carry meals (the meals the food was logged as) and counts ({meal: times logged}), the same shape as favorites."""
+    Items carry meals (the meals the food was logged as) and counts ({meal: times logged}), the same shape as favorites.
+    limit: how many (1 to 100, default 20); Add's one list asks for more (v91)."""
+    limit = max(1, min(100, limit))
     meal_sql, meal_args = "", []
     if meal not in (None, "", "all"):
         pick(meal, MEALS, "meal")
@@ -1380,7 +1436,7 @@ def quick_recent(user: CurrentUser, meal: str | None = None):
             "SELECT f.*, lu.amount AS lu_amount, lu.unit AS lu_unit, " + LAST_MEAL +
             " FROM last_used lu JOIN foods f ON f.id=lu.food_id "
             f"WHERE lu.user_id=? AND f.id NOT IN (SELECT food_id FROM hidden_foods WHERE user_id=lu.user_id) AND {VISIBLE} "
-            f"{meal_sql}ORDER BY lu.used_at DESC, f.id DESC LIMIT 20", (user["id"], user["id"], *meal_args)).fetchall()
+            f"{meal_sql}ORDER BY lu.used_at DESC, f.id DESC LIMIT ?", (user["id"], user["id"], *meal_args, limit)).fetchall()
         out = items_from_rows(rows)
         tags, counts = logged_meals(c, user["id"]), meal_counts(c, user["id"])
     for it in out["items"]:

@@ -70,6 +70,9 @@ export const api = {
   saveGoals: (g) => send('PUT', '/api/goals', g),
   day: (d) => get('/api/day', { day: d || day() }),
   quick: (kind, d, meal) => get('/api/quick/' + kind, kind === 'yesterday' ? { day: d || day() } : kind === 'recent' && meal && meal !== 'all' ? { meal } : undefined),
+  recentFoods: (limit) => get('/api/quick/recent', { limit }),
+  // Log All (v91): one meal of yesterday logged again today ({ entries, groups, count, kcal }).
+  copyMeal: (meal, toMeal) => send('POST', '/api/entries/copy-meal', { day: day(), meal: meal || null, ...(toMeal !== undefined ? { to_meal: toMeal } : {}) }),
   search: (q, remote, source) => get('/api/foods/search', { q, remote: remote ? 1 : 0, source: source && source !== 'all' ? source : null }),
   barcode: (code) => get('/api/foods/barcode/' + encodeURIComponent(code)),
   food: (id) => get('/api/foods/' + id),

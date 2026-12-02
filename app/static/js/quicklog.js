@@ -6,7 +6,7 @@ import { h } from './dom.js';
 import { toast } from './toast.js';
 import { photosOn } from './photo.js';
 import { showPhotoPrompt } from './photoprompt.js';
-import { loggedText, plusLabel, amountText } from './util.js';
+import { loggedText, loggedAllText, plusLabel, amountText } from './util.js';
 import { removedText } from './trash.js';
 import { recipeAmountText } from './recipeimport.js';
 
@@ -59,4 +59,17 @@ function promptLater(t, rec) {
     clearInterval(timer);
     if (!t.undone) showPhotoPrompt(rec);
   }, 500);
+}
+
+// Log All (v91): every item of one of yesterday's meals logged again today, to the same meal, in one request. Undo removes all of it.
+export async function logAll(meal, after) {
+  const r = await api.copyMeal(meal);
+  if (after) await after();
+  const t = toast(loggedAllText(r.count, r.meal), { undo: async () => {
+    for (const id of r.entries) await api.deleteEntry(id);
+    for (const id of r.groups) await api.deleteGroup(id);
+    t.undone = true;
+    if (after) await after();
+  } });
+  return t;
 }

@@ -4,7 +4,10 @@ export const GUIDE_TITLE = 'How to Use Macrolog';
 
 export const GUIDE = [
   { heading: 'Logging a Food', bullets: [
-    'Tap Add, then pick from Favorites, Yesterday or Recipes.',
+    'Add shows one list. Yesterday\'s meals come first, then favorites, past foods and recipes.',
+    'The ones you log most at this time of day come first.',
+    'Log All logs a whole meal from yesterday again.',
+    'On Today, Same breakfast as yesterday? logs it in one tap.',
     'Tap + on a row to log it at once with the amount shown.',
     'Undo in the notice takes a log back.',
     'Top to bottom: Enter Manually, Scan Barcode, Search, Source.',
@@ -50,7 +53,7 @@ export const GUIDE = [
     'A food reopens with the amount and unit from your last entry.',
     'The first time, it uses the package serving, like 30 g or 1 cup.',
     'Turn this off with Start from my last entry.',
-    'Favorites and Yesterday show last used amounts.',
+    'Rows on Add show the last used amount.',
   ] },
   { heading: 'Favorites', bullets: [
     'Tap the star on a food to add or remove it.',

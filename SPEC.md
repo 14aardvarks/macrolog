@@ -448,7 +448,7 @@ Screens: Login, Today, Add, Recipes, Picker, Claude fallback, Settings. Bottom n
 - The food form has a collapsed "More Nutrients" section (details element, open when a draft already has values) for the optional micronutrients.
 - The picker shows the shown micronutrients (fiber stays with the macros) under the macros in the same collapsible section; unknown is "-".
 - Add: search box, a Scan button (camera starts ONLY after tapping it; uses BarcodeDetector when available, otherwise show a typed barcode
-  field with clear text), and three tabs Favorites, Yesterday, Meals. Quick items show last used amount and unit; tapping opens the Picker prefilled.
+  field with clear text), and one list (since v91, see One List on Add; the three tabs Favorites, Yesterday, Meals are gone). Quick items show last used amount and unit; tapping opens the Picker prefilled.
   Scan screen: Back button top left, no description or Stop button, the Upload a Photo button sits over the bottom center of the camera view (below the message when there is no camera), typed digits below. Leaving the screen always stops every camera track.
   Copy rules: headings and buttons use Title Case (small words a, an, and, of, to, in, on, or, the stay lowercase); full sentences end with a period, fragments, labels and chips do not.
   Typing a barcode of digits also works. Meals tab opens a checklist with amounts adjustable, one Log button.
@@ -468,7 +468,7 @@ Screens: Login, Today, Add, Recipes, Picker, Claude fallback, Settings. Bottom n
   the `ai` screen with params.draft, the same editable draft form ("Check What Claude Estimated") that saves through POST /api/foods.
   The last estimate is kept for the session so Back does not ask again. Without Claude for the user, a short hint says so.
   Typed barcode digits and Scan behave the same for every source.
-- Add: Search and Scan sit above the Favorites/Yesterday/Recipes tabs and list (no Meal selector since v88). The Recipes list there is one plain list, the recipes last edited or added first (the same `sortRecipes` Recent order), then sorted by meal with `sortByMeal`. Lists show 20 items with a Show More button.
+- Add: Search and Scan sit above the one list (v91; before, Favorites/Yesterday/Recipes tabs; no Meal selector since v88). Recipes in it were one plain list before v91, the recipes last edited or added first (the same `sortRecipes` Recent order), then sorted by meal with `sortByMeal`. Lists show 20 items with a Show More button.
 - Amounts (util.js `qtyText`, the one place an amount becomes text; amountText, amountLabel, rowAmountText use it): the per user
   setting amount_format (Settings, Show amounts as) picks fractions or decimals. In fraction mode servings, cooking measures (cup,
   tbsp, tsp, fl oz) and counts (slice, clove, no unit) always round to the nearest friendly fraction, never a decimal (1/8, 1/4, 1/3, 1/2, 2/3, 3/4, whole
@@ -638,7 +638,7 @@ POST   /api/entry-groups/{id}/copy {day?, meal?, amount?, unit?} -> recipe log i
   Recipe badge in place of the source; tapping opens js/recipelog.js (`recipelog` screen, params groupId): name, portion and ingredient
   count, combined calories, macros, macro bar and shown micros (live while the amount changes), Change (Amount and Of the recipe unit,
   Meal, Save Changes, one PATCH with what changed), the read only Ingredients (amount, kcal, source) and Remove Recipe. Remove Recipe and the
-  row's X delete the group at once and show Undo on the shared toast (v86; REMOVE_RECIPE_CONFIRM is gone). Yesterday on Add shows a recipe log as one row; tapping opens the same
+  row's X delete the group at once and show Undo on the shared toast (v86; REMOVE_RECIPE_CONFIRM is gone). Yesterday on Add (a meal row's items since v91) shows a recipe log as one row; tapping opens the same
   screen with params.copy (heading Log Again, button Log, no Remove, Add tab marked), which posts /copy for today.
 
 ## Match With Search, editing on Match Ingredients, Add order (v42)
@@ -1394,3 +1394,26 @@ GET    /api/photos/{name}  -> image/jpeg, Cache-Control "private, max-age=315360
 - No + in the ingredient finder or on a Claude estimate (it must be checked first). The delete x on Add's recipe rows is gone:
   deleting a recipe stays on the recipe screen and the card menu, not on a logging screen.
 - Tests: tests/test_quick_log.py, tests/ui/quicklog.test.mjs. Shell cache macrolog-shell-v90 (js/quicklog.js added).
+
+## One List on Add, Log All and the Today Suggestion (v91, simplification phase 2, logging audit P5 and P6)
+- Add (not the ingredient finder) has no tabs and no inner scroll box (state.tab is gone). With an empty search box it shows one
+  list (app.js `oneList`, class .one-list): first Yesterday, one row per meal of yesterday (util.js `yesterdayMeals`: the meal of
+  the moment first, then Breakfast to Dessert, No meal last; title `yesterdayTitle` "Yesterday's Breakfast", sub "3 items - 389
+  kcal"). The row is a toggle (aria-expanded) that shows its items below it, each as before (a food opens the picker with yesterday's
+  meal, a recipe log opens the copy checklist, each with its own +), and a Log All button. Then favorites, recently logged foods
+  (GET /api/quick/recent, now with `limit`, 1 to 100, default 20; Add asks for 60) and recipes in one list sorted by use (util.js
+  `addListItems`): times logged as the meal of the moment, then times logged at all, then tagged with that meal, then favorites, then
+  recency (recent foods and recipes by their own order, favorites never logged last). A food in favorites and recent shows once with a
+  small star (aria-label Favorite); a recipe row has the Recipe badge and its thumbnail. 20 rows with Show More. Empty: util.js
+  `emptyText('all')`. The ingredient finder keeps its Favorites and Past Foods tabs, unchanged.
+- Log All: POST /api/entries/copy-meal {day?, from_day? (default the day before day), meal (null = no meal), to_meal? (default
+  meal)} logs every entry of that meal again: single foods at their own amount and unit (deleted or hidden foods and units that no
+  longer work are left out), recipe logs as one new group each with the same portion (core.py `copy_group_rows`, shared with POST
+  /api/entry-groups/{id}/copy). Answers {day, meal, entries: [ids], groups: [ids], count, kcal}; 400 when nothing could be logged.
+  The toast says `loggedAllText` ("Logged 3 items to Breakfast.") with Undo, which deletes those entries and groups (js/quicklog.js
+  `logAll`).
+- Today: while the meal of the moment has nothing logged today and yesterday had something for it, a line under the buttons
+  (.suggest, app.js `sameAsYesterday`) says `sameMealText` ("Same breakfast as yesterday?") with one primary button `logItemsLabel`
+  ("Log 3 Items"). One tap is Log All for that meal; Today repaints and the toast offers Undo (which repaints again). It costs one
+  GET /api/quick/yesterday only while that meal is empty.
+- Tests: tests/test_quick_log.py, tests/ui/quicklog.test.mjs. Shell cache macrolog-shell-v91.

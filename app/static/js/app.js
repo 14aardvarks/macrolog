@@ -5,7 +5,7 @@ import {
   MEALS, MEAL_LABELS, parseDecimal, parseAmount, amountText, servingText, qtyText, amountMemo, setAmountFormat, unitLabel, fmtNum, fmtAmount, groupByMeal, mealGroupsAll, quickLabel, checkedItems, canSaveRecipe, rowAmountText, applyRowPick, draftFits, localDate, progressText, remainingText,
   sentence, matchAmount, linePick, newRecipeDraft, recipeAddRow, recipeSetRow, stepsBack, barWidth, barState, debounce, digitsOnly, guessMeal, pctTotal, latestGuard, sortByMeal, pageOf, PAGE_SIZE, emptyText,
   entryKey, todayHold, holdFresh, holdTarget, DEFAULT_DISPLAY, searchSource, searchAction, searchHint, aiFeature, aiFeatureOff, searchSources, startSource,
-  ownerText, sortRecipes, goalHintText, MAX_AI_TEXT, CLAUDE_CAP_NOTE, FALLBACK_TEXT, FALLBACK_FAILED,
+  ownerText, sortRecipes, goalHintText, addListItems, yesterdayMeals, yesterdayTitle, plural, sameMealText, logItemsLabel, MAX_AI_TEXT, CLAUDE_CAP_NOTE, FALLBACK_TEXT, FALLBACK_FAILED,
 } from './util.js';
 import { microSection, displaySection, microTargets } from './micros.js';
 import { viewToggle, dayTable } from './daytable.js';
@@ -33,12 +33,12 @@ import { refreshLoggedControl, useSettings } from './refresh.js';
 import { startUpdates } from './update.js';
 import { loadPhotoConfig, photoThumb, recipeThumb } from './photo.js';
 import { showPhotoPrompt } from './photoprompt.js';
-import { plusButton, logFood, logRecipe, logGroupAgain } from './quicklog.js';
+import { plusButton, logFood, logRecipe, logGroupAgain, logAll } from './quicklog.js';
 import { tabOf, routeUrl, formatRoute, startRoute } from './routes.js';
 
 const main = document.getElementById('main');
 const nav = document.getElementById('nav');
-const state = { user: null, settings: { start_screen: 'today', default_meal: null, use_last: true, amount_format: 'fraction', full_claude: false }, display: DEFAULT_DISPLAY, cleanup: null, depth: 0, tab: 'favorites', draft: null, recipe: null, source: null, aiSt: null, claude: null, fallback: null,
+const state = { user: null, settings: { start_screen: 'today', default_meal: null, use_last: true, amount_format: 'fraction', full_claude: false }, display: DEFAULT_DISPLAY, cleanup: null, depth: 0, draft: null, recipe: null, source: null, aiSt: null, claude: null, fallback: null,
   importInput: null, importDraft: null, importBase: 0, proposals: {}, walks: {}, matchFocus: null, hold: null };  // Import Recipe and matching on the recipe screen  // source (null = the Default Search Source setting), aiSt (last /api/ai/status) and claude (last Claude estimate) live for the session only
 const FINDER = ['add', 'picker', 'scan', 'lookup', 'manual', 'ai'];  // screens New Recipe and the recipe screen's Search Another borrow from Add
 
@@ -384,6 +384,7 @@ async function loginScreen(root) {
 
 async function todayScreen(root) {
   const d = await api.day(localDate());
+  const suggest = await sameAsYesterday(d);
   const bars = [['kcal', 'Calories', ''], ['carbs', 'Carbs', ' g'], ['protein', 'Protein', ' g'], ['fat', 'Fat', ' g']].map(([k, label, unit]) => {
     const text = progressText(d.totals[k], d.targets[k], d.percent[k], unit);
     const { level, cue } = barState(d.totals[k], d.targets[k]);
@@ -424,11 +425,26 @@ async function todayScreen(root) {
     h('div', { class: 'col-b' }, h('div', { class: 'quick-row top', role: 'group', 'aria-label': 'Add food' },
       h('button', { class: 'btn', type: 'button', onclick: () => go('add', {}) }, 'Add'),
       h('button', { class: 'btn primary', type: 'button', onclick: () => go('scan', { autostart: true }) }, cameraIcon(), 'Scan')),
-      d.entries.length && disp.show_table !== false ? viewToggle(view, (v) => { paint(v); ctx.saveDisplay({ today_view: v }).catch(() => {}); }) : null, body, status));
+      suggest, d.entries.length && disp.show_table !== false ? viewToggle(view, (v) => { paint(v); ctx.saveDisplay({ today_view: v }).catch(() => {}); }) : null, body, status));
   // Until goals are saved once, the default goal is named with a Change link, so a 3000 kcal default is never silently assumed (v89).
   const goalHint = d.goals_set === false ? h('p', { class: 'sub goal-hint' }, goalHintText(d.targets.kcal),
     h('button', { class: 'link-btn', type: 'button', onclick: () => go('settings') }, 'Change')) : null;
   root.appendChild(h('section', { class: 'screen wide' }, h('h1', null, 'Today'), goalHint, grid));
+}
+
+// One tap suggestion on Today (v91, logging audit P6): while the meal of the moment has nothing logged today and yesterday had
+// something for it, one line offers "Same breakfast as yesterday?" with Log 3 Items (Log All, then Undo on the toast).
+async function sameAsYesterday(d) {
+  const meal = defaultMeal();
+  if (d.day !== localDate() || d.entries.some((e) => e.meal === meal)) return null;
+  let items = [];
+  try { items = (await api.quick('yesterday', d.day)).items.filter((it) => it.meal === meal); } catch (e) { return null; }
+  if (!items.length) return null;
+  const btn = h('button', { class: 'btn primary', type: 'button', onclick: async () => {
+    btn.disabled = true;
+    try { await logAll(meal, () => refreshToday()); } catch (e) { btn.disabled = false; toast(e.message, { kind: 'error' }); }
+  } }, logItemsLabel(items.length));
+  return h('div', { class: 'suggest', role: 'group', 'aria-label': sameMealText(meal) }, h('span', null, sameMealText(meal)), btn);
 }
 
 // A Today row opens the picker for a food, or the recipe log screen for a logged recipe (one group of ingredient rows).
@@ -497,12 +513,12 @@ const foodTitle = (f) => (f.brand ? f.name + ' (' + f.brand + ')' : f.name);
 function addScreen(root, params) {
   const ing = !!(params.ingredient && state.recipe);
   const matching = ing && state.recipe.match ? state.recipe.match : null;  // finding a food for one imported ingredient
-  let tab = ing ? 'favorites' : state.tab;
+  let tab = 'favorites';  // the ingredient finder's two tabs; Add itself has one list (v91)
   const listBox = h('div', { 'aria-live': 'polite' });
   const q = h('input', { type: 'search', placeholder: 'Search foods', 'aria-label': 'Search foods', enterkeyhint: 'search', autocomplete: 'off' });
-  const tabNames = ing ? [['favorites', 'Favorites'], ['recent', 'Past Foods']] : [['favorites', 'Favorites'], ['yesterday', 'Yesterday'], ['recipes', 'Recipes']];
-  const tabBar = h('div', { class: 'tabs', role: 'tablist' }, tabNames.map(([k, label]) => h('button', {
-    type: 'button', role: 'tab', 'data-tab': k, onclick: () => { tab = k; if (!ing) state.tab = k; q.value = ''; liveSearch.cancel(); paintTabs(); } }, label)));
+  const tabBar = ing ? h('div', { class: 'tabs', role: 'tablist' }, [['favorites', 'Favorites'], ['recent', 'Past Foods']].map(([k, label]) => h('button', {
+    type: 'button', role: 'tab', 'data-tab': k, onclick: () => { tab = k; q.value = ''; liveSearch.cancel(); paintTabs(); } }, label))) : null;
+  const unselect = () => { if (tabBar) tabBar.querySelectorAll('button').forEach((b) => b.setAttribute('aria-selected', 'false')); };
   let searchSeq = 0;
   // Where the search box looks: the Default Search Source setting, then whatever is picked here for the session.
   // Claude is only asked on Search or Enter, never while typing.
@@ -547,7 +563,7 @@ function addScreen(root, params) {
     paintSource();
     if (act.kind === 'tabs') { paintTabs(); return; }
     if (act.kind === 'wait' && state.claude && state.claude.text === text) { showClaude(state.claude); return; }
-    tabBar.querySelectorAll('button').forEach((b) => b.setAttribute('aria-selected', 'false'));
+    unselect();
     if (act.kind === 'barcode') { ctx.lookup(act.code); return; }
     if (act.kind === 'claude') { askClaude(act.text, mine); return; }
     if (act.kind !== 'search') { show(listBox, message(searchHint(state.source, act.kind), act.kind === 'long' ? 'error' : undefined)); return; }
@@ -608,7 +624,7 @@ function addScreen(root, params) {
     const d = r.draft;
     const kcal = d.kcal == null ? '' : ' - ' + fmtNum(d.kcal, 0) + ' kcal';
     const open = () => go('ai', { draft: d, warnings: r.warnings, cost: r.cost });
-    tabBar.querySelectorAll('button').forEach((b) => b.setAttribute('aria-selected', 'false'));
+    unselect();
     show(listBox, h('div', null, h('ul', { class: 'list' }, foodRow(foodTitle({ name: d.name || 'Unnamed food', brand: d.brand }),
       (d.label_text || unitText(d.serving_amount, d.serving_unit)) + kcal, open, null, d, 'ai')),
     h('p', { class: 'sub' }, fallback ? FALLBACK_TEXT : 'Tap the result to check and save it.'),
@@ -617,13 +633,14 @@ function addScreen(root, params) {
   const liveSearch = debounce(() => search(false), 400);
   q.addEventListener('input', liveSearch);
 
+  // With an empty search box: Add's one list, or the ingredient finder's chosen tab.
   async function paintTabs() {
-    tabBar.querySelectorAll('button').forEach((b) => b.setAttribute('aria-selected', b.dataset.tab === tab ? 'true' : 'false'));
+    if (tabBar) tabBar.querySelectorAll('button').forEach((b) => b.setAttribute('aria-selected', b.dataset.tab === tab ? 'true' : 'false'));
     show(listBox, message('Loading...'));
     const want = tab;
     try {
       const meal = defaultMeal();  // sorts only: this meal's items come first
-      const node = want === 'recipes' ? await recipesList(meal) : want === 'yesterday' ? await yesterdayList() : await quickList(want, meal, !ing);
+      const node = ing ? await quickList(want, meal, false) : await oneList(meal);
       if (want === tab && !q.value.trim()) show(listBox, node);
     } catch (e) { show(listBox, message(e.message, 'error')); }
   }
@@ -639,7 +656,7 @@ function addScreen(root, params) {
     h('form', { class: 'row add-search', role: 'search', onsubmit: (e) => { e.preventDefault(); liveSearch.cancel(); search(true); } },
       q, h('button', { class: 'btn', type: 'submit' }, 'Search')),
     srcPick, srcNote,
-    tabBar, h('div', { class: 'tab-list' }, listBox)));
+    tabBar, h('div', { class: tabBar ? 'tab-list' : 'one-list' }, listBox)));
   if (state.source === 'ai' && state.claude) q.value = state.claude.text;  // back from the draft: the estimate is still here, no second request
   if (matching && params.q && state.source !== 'ai') { q.value = params.q; search(true); loadAi(); }  // the ingredient's name, searched at once
   else if (state.source === 'ai') loadAi().then(paintSearch); else { paintTabs(); loadAi(); }
@@ -659,47 +676,65 @@ function paged(items, build) {
   return box;
 }
 
-// Favorites with this meal's first (sortByMeal), never filtered. Past Foods (recent): every food, newest first.
-// plus: each row gets the + that logs the amount it shows at once (v90); the ingredient finder has none.
-async function quickList(kind, meal, plus) {
-  const all = (await api.quick(kind, localDate())).items;
-  const items = kind === 'recent' ? all : sortByMeal(all, meal);
-  if (!items.length) return message(emptyText(kind === 'recent' ? 'recent' : 'favorites'));
-  // With "start from my last entry" off a food opens on its label serving, so the row shows that serving too.
-  const useLast = state.settings.use_last !== false;
-  return paged(items, (page) => h('ul', { class: 'list' }, page.map((it) => foodRow(foodTitle(it.food),
+// One food row of Add or the ingredient finder: the amount it shows (the last used, from /api/quick), its calories and protein.
+// plus: the + that logs that amount at once to meal (v90); the ingredient finder has none. fav: a small star after the name.
+function quickRow(it, meal, plus, fav) {
+  const useLast = state.settings.use_last !== false;  // off: a food opens on its label serving, so the row shows that serving too
+  const name = foodTitle(it.food);
+  return foodRow(fav ? h('span', null, name, ' ', h('span', { class: 'fav-mark', role: 'img', 'aria-label': 'Favorite' }, '\u2605')) : name,
     useLast ? unitText(it.amount, it.unit) + ' - ' + fmtNum(it.kcal, 0) + ' kcal, ' + fmtNum(it.protein, 0) + ' g protein'
       : (it.food.label_text || unitText(it.food.serving_amount, it.food.serving_unit)) + ' - ' + fmtNum(it.food.kcal, 0) + ' kcal, ' + fmtNum(it.food.protein, 0) + ' g protein',
     pickerOf({ food_id: it.food.id, amount: it.amount, unit: it.unit }),
     plus ? plusButton(it.food.name, () => (useLast ? logFood(it.food, it.amount, it.unit, meal) : logFood(it.food, it.food.serving_amount, it.food.serving_unit, meal))) : null,
-    it.food, it.food.source))));
+    it.food, it.food.source);
 }
 
-// Yesterday's items grouped under meal headings. Each opens with yesterday's meal preselected.
-async function yesterdayList() {
-  const items = (await api.quick('yesterday', localDate())).items;
-  if (!items.length) return message(emptyText('yesterday'));
-  const row = (it) => (isRecipeLog(it)  // a recipe log is one row and is logged again as one group
+// A recipe row: the row opens the checklist, the + logs one serving at once (v90). Delete lives on the recipe screen and the
+// card menu, not on a logging screen.
+const recipeRow = (m, meal) => foodRow(m.name, [recipeSubText(m, fmtNum(m.kcal, 0)), ownerText(m)].filter(Boolean).join(' · '),
+  () => go('meal', { mealId: m.id }), plusButton(m.name, () => logRecipe(m, meal)), null, null, 'Recipe', recipeThumb(m));
+
+// The ingredient finder's Favorites (this meal's first, sortByMeal) and Past Foods (every food, newest first).
+async function quickList(kind, meal, plus) {
+  const all = (await api.quick(kind, localDate())).items;
+  const items = kind === 'recent' ? all : sortByMeal(all, meal);
+  if (!items.length) return message(emptyText(kind === 'recent' ? 'recent' : 'favorites'));
+  return paged(items, (page) => h('ul', { class: 'list' }, page.map((it) => quickRow(it, meal, plus))));
+}
+
+// Add's one list (v91, logging audit P5): no tabs. Yesterday's meals come first, one row each (the meal of the moment first) with
+// Log All and a toggle that shows its items; then favorites, recently logged foods and recipes together, sorted by use
+// (util.js addListItems), 20 at a time with Show More.
+async function oneList(meal) {
+  const d = localDate();
+  const [fav, rec, yest, list] = await Promise.all([api.quick('favorites', d), api.recentFoods(60), api.quick('yesterday', d), api.meals('all'), loadPhotoConfig()]);
+  const items = addListItems(fav.items, rec.items, sortRecipes(list.meals, 'recent'), meal);
+  const days = yesterdayMeals(yest.items, meal);
+  if (!items.length && !days.length) return message(emptyText('all'));
+  const row = (x) => (x.kind === 'recipe' ? recipeRow(x.rec, meal) : quickRow(x.it, meal, true, x.fav));
+  return h('div', null, days.length ? h('ul', { class: 'list yesterday-list', 'aria-label': 'Yesterday' }, days.map(yesterdayRow)) : null,
+    items.length ? paged(items, (page) => h('ul', { class: 'list' }, page.map(row))) : null);
+}
+
+// One meal of yesterday: a toggle that shows its items (each opens with yesterday's meal, each with its own +) and Log All,
+// which logs every item of it again today in one tap (POST /api/entries/copy-meal), with Undo.
+function yesterdayRow(g) {
+  const inner = h('ul', { class: 'list nested', hidden: '' }, g.entries.map((it) => (isRecipeLog(it)  // a recipe log is one row, logged again as one group
     ? foodRow(it.name, recipeAmountText(it.amount, it.unit) + ' - ' + fmtNum(it.kcal, 0) + ' kcal',
       () => go('recipelog', { groupId: it.group_id, copy: true, meal: it.meal, nav: 'add' }), plusButton(it.name, () => logGroupAgain(it, it.meal)), it, null, 'Recipe')
     : foodRow(foodTitle(it.food), unitText(it.amount, it.unit) + ' - ' + fmtNum(it.kcal, 0) + ' kcal',
-      pickerOf({ food_id: it.food.id, amount: it.amount, unit: it.unit }, it.meal), plusButton(it.food.name, () => logFood(it.food, it.amount, it.unit, it.meal)), it.food, it.food.source));
-  return paged(items, (page) => h('div', null, groupByMeal(page, 'Other').map((g) => h('div', null,
-    h('h2', { class: 'group' }, g.label, h('span', null, fmtNum(g.kcal, 0) + ' kcal')),
-    h('ul', { class: 'list' }, g.entries.map(row))))));
-}
-
-// My recipes and the ones shared with me. The + logs one serving at once (v90); the row opens the checklist. Delete lives on
-// the recipe screen and the card menu, not on a logging screen.
-async function recipesList(meal) {
-  const [list] = await Promise.all([api.meals('all'), loadPhotoConfig()]);
-  const all = list.meals;
-  if (!all.length) return message(emptyText('recipes'));
-  const rowOf = (m) => {
-    const open = () => go('meal', { mealId: m.id });
-    return foodRow(m.name, [recipeSubText(m, fmtNum(m.kcal, 0)), ownerText(m)].filter(Boolean).join(' · '), open, plusButton(m.name, () => logRecipe(m, meal)), null, null, null, recipeThumb(m));
-  };
-  return paged(sortByMeal(sortRecipes(all, 'recent'), meal), (page) => h('ul', { class: 'list' }, page.map(rowOf)));
+      pickerOf({ food_id: it.food.id, amount: it.amount, unit: it.unit }, it.meal), plusButton(it.food.name, () => logFood(it.food, it.amount, it.unit, it.meal)), it.food, it.food.source))));
+  const title = yesterdayTitle(g.meal);
+  const toggle = h('button', { class: 'item-main', type: 'button', 'aria-expanded': 'false', onclick: () => {
+    inner.hidden = !inner.hidden;
+    toggle.setAttribute('aria-expanded', inner.hidden ? 'false' : 'true');
+  } }, h('span', { class: 'item-title' }, title, h('span', { class: 'chev', 'aria-hidden': 'true' }, ' \u203A')),
+  h('span', { class: 'item-sub' }, plural(g.entries.length, 'item') + ' - ' + fmtNum(g.kcal, 0) + ' kcal'));
+  const all = h('button', { class: 'btn log-all', type: 'button', 'aria-label': 'Log all of ' + title.toLowerCase(), onclick: async () => {
+    all.disabled = true;
+    try { await logAll(g.meal); } catch (e) { toast(e.message, { kind: 'error' }); } finally { all.disabled = false; }
+  } }, 'Log All');
+  return h('li', { class: 'yesterday-meal' }, h('div', { class: 'item' }, toggle, all), inner);
 }
 
 // ---------- lookup result, recipe checklist ----------

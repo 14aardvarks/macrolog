@@ -397,6 +397,44 @@ export function loggedText(name, amount, meal) {
 }
 export const plusLabel = (name) => 'Log ' + String(name || 'this') + ' now';
 
+// Add's one list (v91): favorites, recently logged foods and recipes in one list, sorted by use. Each item is
+// { kind: 'food', key, it (a /api/quick item), fav } or { kind: 'recipe', key, rec }. A food in both favorites and recent shows
+// once, as a favorite. Order: times logged as the meal of the moment, then times logged at all, then tagged with this meal,
+// then favorites, then the most recent (recent foods and recipes interleave by their own recency, favorites never logged last).
+export function addListItems(favorites, recent, recipes, meal) {
+  const out = [];
+  const byFood = new Map();
+  (recent || []).forEach((it, i) => {
+    const x = { kind: 'food', key: 'f' + it.food.id, it, fav: false, counts: it.counts || {}, tags: [], order: i };
+    byFood.set(it.food.id, x);
+    out.push(x);
+  });
+  (favorites || []).forEach((it, i) => {
+    const had = byFood.get(it.food.id);
+    if (had) { had.fav = true; had.tags = it.meals || []; had.it = { ...had.it, meals: it.meals }; return; }
+    out.push({ kind: 'food', key: 'f' + it.food.id, it, fav: true, counts: it.counts || {}, tags: it.meals || [], order: 100000 + i });
+  });
+  (recipes || []).forEach((rec, i) => out.push({ kind: 'recipe', key: 'r' + rec.id, rec, fav: false, counts: rec.counts || {}, tags: rec.meals || [], order: i }));
+  const total = (x) => Object.values(x.counts).reduce((a, n) => a + (Number(n) || 0), 0);
+  const here = (x) => (MEALS.includes(meal) && Number(x.counts[meal])) || 0;
+  const tagged = (x) => (MEALS.includes(meal) && x.tags.includes(meal) ? 1 : 0);
+  return out.map((x, i) => ({ x, i })).sort((a, b) => here(b.x) - here(a.x) || total(b.x) - total(a.x) || tagged(b.x) - tagged(a.x)
+    || Number(b.x.fav) - Number(a.x.fav) || a.x.order - b.x.order || a.i - b.i).map(({ x }) => ({ kind: x.kind, key: x.key, it: x.it, rec: x.rec, fav: x.fav }));
+}
+
+// Yesterday's items (/api/quick/yesterday) as one group per meal, the meal of the moment first, then breakfast..dessert, no meal last.
+export function yesterdayMeals(items, meal) {
+  const groups = groupByMeal(items, 'No meal');
+  return groups.map((g, i) => ({ g, i })).sort((a, b) => Number(b.g.meal === meal) - Number(a.g.meal === meal) || a.i - b.i).map((x) => x.g);
+}
+export const yesterdayTitle = (meal) => (MEALS.includes(meal) ? 'Yesterday\'s ' + MEAL_LABELS[meal] : 'Yesterday, No Meal');
+// Log All (v91) and the one tap suggestion on Today.
+export const logItemsLabel = (n) => 'Log ' + n + (n === 1 ? ' Item' : ' Items');
+export function loggedAllText(n, meal) {
+  return 'Logged ' + plural(n, 'item') + (MEALS.includes(meal) ? ' to ' + MEAL_LABELS[meal] : '') + '.';
+}
+export const sameMealText = (meal) => 'Same ' + (MEALS.includes(meal) ? MEAL_LABELS[meal].toLowerCase() : 'meal') + ' as yesterday?';
+
 // Paging for long lists: the first `shown` items and how many are left.
 export const PAGE_SIZE = 20;
 export function pageOf(items, shown) {
@@ -481,6 +519,7 @@ export function emptyText(kind) {
   if (kind === 'yesterday') return 'Nothing from yesterday.';
   if (kind === 'recent') return 'No past foods yet. Foods you log show up here.';
   if (kind === 'recipes') return 'No saved recipes. Make one on the Recipes tab, or tap "Save As Recipe" under a meal on Today.';
+  if (kind === 'all') return 'Foods you log, star or save as recipes show up here. Search or scan to start.';
   return 'No favorites yet. Tap the star on a food to add one.';
 }
 

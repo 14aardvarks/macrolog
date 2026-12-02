@@ -776,3 +776,19 @@ body.has-undo main { padding-bottom: 96px; }  /* room to scroll the last rows ab
 /* Today: the default goal line until goals are saved once (v89) */
 .goal-hint { margin: 0 0 8px; }
 .goal-hint .link-btn { margin-left: 4px; }
+
+/* Add's one list (v91): no tabs and no inner scroll box; Yesterday's meals first with Log All, then everything sorted by use */
+.one-list .btn { width: 100%; margin-bottom: 8px; }
+.yesterday-list .yesterday-meal { border-bottom: 1px solid var(--line); }
+.yesterday-list .yesterday-meal:last-child { border-bottom: 0; }
+.yesterday-meal > .item { border-bottom: 0; }
+.yesterday-meal .chev { color: var(--muted); font-weight: 400; }
+.yesterday-meal .item-main[aria-expanded=true] .chev { display: inline-block; transform: rotate(90deg); }
+.yesterday-meal .log-all { flex: none; width: auto; min-height: 40px; margin: 0; padding: 0 12px; }
+.list.nested { margin: 0 8px 8px; }
+.fav-mark { color: var(--accent); font-weight: 400; }
+.my-foods-link { display: block; margin: 0 auto 8px; }
+/* Today: one tap repeat of yesterday's meal of the moment (v91) */
+.suggest { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin: 8px 0; padding: 8px 12px;
+  border: 1px solid var(--line); border-radius: 12px; background: var(--card); }
+.suggest .btn { flex: none; }
