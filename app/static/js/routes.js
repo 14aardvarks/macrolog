@@ -3,11 +3,18 @@
 // Screens not in the table (in progress flows, the food finder of a recipe, scan, Claude, manual entry, editing a logged entry)
 // keep the URL of the screen they were opened from, so a reload falls back to that parent screen.
 
+import { isDate, isMonth } from './util.js';
+
 const MEAL_QUERY = ['breakfast', 'lunch', 'dinner', 'snack', 'dessert'];  // same list as util.js MEALS
 
-// path: segments, ':id' is a positive whole number kept in params[key]. query: params allowed after '?'. tab: the bottom bar button.
+// path: segments, ':id' is a positive whole number kept in params[key], ':date' a real YYYY-MM-DD and ':month' a YYYY-MM (both
+// kept as text). query: params allowed after '?'. tab: the bottom bar button. A name with two rows formats with the first row
+// whose key it has (Today on a day, v106), else the first row.
 export const ROUTES = [
   { name: 'today', path: ['today'], tab: 'today' },
+  { name: 'today', path: ['today', ':date'], key: 'date', tab: 'today' },
+  { name: 'calendar', path: ['calendar'], tab: 'today' },
+  { name: 'calendar', path: ['calendar', ':month'], key: 'month', tab: 'today' },
   { name: 'recipelog', path: ['today', 'log', ':id'], key: 'groupId', tab: 'today' },
   { name: 'add', path: ['add'], tab: 'add' },
   { name: 'picker', path: ['add', 'food', ':id'], key: 'foodId', query: ['meal'], tab: 'add' },
@@ -30,6 +37,7 @@ export const tabOf = (name) => {
 };
 
 const isId = (s) => /^[1-9]\d{0,15}$/.test(s);
+const SEGS = { ':id': [isId, Number], ':date': [isDate, String], ':month': [isMonth, String] };
 
 // '#/recipes/12/cooking' -> { name: 'cooking', params: { mealId: 12 } }. Null for an empty hash or an unknown route.
 // '#settings' (where the SSO link flow returns) means Settings.
@@ -46,9 +54,10 @@ export function parseRoute(hash) {
     if (r.path.length !== parts.length) continue;
     const params = {};
     const ok = r.path.every((seg, i) => {
-      if (seg !== ':id') return seg === parts[i];
-      if (!isId(parts[i])) return false;
-      params[r.key] = Number(parts[i]);
+      const t = SEGS[seg];
+      if (!t) return seg === parts[i];
+      if (!t[0](parts[i])) return false;
+      params[r.key] = t[1](parts[i]);
       return true;
     });
     if (!ok) continue;
@@ -65,17 +74,19 @@ export function parseRoute(hash) {
 // mid flow (editing a logged entry, picking for a recipe row, a copy from Yesterday, the recipe finder) mean no URL.
 export function formatRoute(name, params) {
   const p = params || {};
-  const r = ROUTES.find((x) => x.name === name);
-  if (!r) return null;
+  const rows = ROUTES.filter((x) => x.name === name);
+  if (!rows.length) return null;
+  const r = rows.find((x) => x.key && p[x.key] != null) || rows[0];
   if (name === 'picker' && (p.entryId != null || p.adjust)) return null;
   if (name === 'recipelog' && p.copy) return null;
   if (name === 'add' && p.ingredient) return null;
   let id = null;
   if (r.key) {
     id = String(p[r.key]);
-    if (!isId(id)) return null;
+    const seg = r.path.find((x) => SEGS[x]);
+    if (!SEGS[seg][0](id)) return null;
   }
-  const path = r.path.map((seg) => (seg === ':id' ? id : seg)).join('/');
+  const path = r.path.map((seg) => (SEGS[seg] ? id : seg)).join('/');
   const q = (r.query || []).filter((k) => k === 'meal' && MEAL_QUERY.includes(p.meal)).map((k) => k + '=' + p[k]);
   return '#/' + path + (q.length ? '?' + q.join('&') : '');
 }

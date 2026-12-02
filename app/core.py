@@ -773,9 +773,26 @@ def last_pick(c, uid: int, food: dict) -> tuple[float, str]:
     return units.default_pick(food)
 
 
+QUICK_NAME = "Quick Calories"  # Quick Add Calories (v106): an entry with no food, kcal only
+QUICK_MAX = 99999
+
+
+def quick_entry(c, uid: int, day: str, meal, kcal: float) -> dict:
+    """Insert a Quick Calories entry: food_id null, amount kcal in unit kcal, zero macros, unknown micros."""
+    cur = c.execute("INSERT INTO entries(user_id,day,meal,food_id,name,brand,amount,unit,servings,kcal,carbs,protein,fat,fiber,kcal_estimated) "
+                    "VALUES(?,?,?,NULL,?,NULL,?,'kcal',1,?,0,0,0,NULL,0)", (uid, day, meal, QUICK_NAME, kcal, kcal))
+    return entry_dict(c.execute("SELECT e.*, NULL AS source FROM entries e WHERE e.id=?", (cur.lastrowid,)).fetchone())
+
+
 @router.post("/entries")
 def add_entry(user: CurrentUser, body: dict = Body(...)):
     day, meal = day_str(body.get("day")), pick(body.get("meal"), MEALS, "meal", nullable=True)
+    if "kcal" in body and body.get("food_id") is None:  # Quick Add Calories (v106): {kcal, meal?, day?}
+        kcal = r1(number(body.get("kcal"), "kcal", positive=True))
+        if kcal > QUICK_MAX:
+            raise bad(f"kcal must be {QUICK_MAX} or less")
+        with db.conn() as c:
+            return quick_entry(c, user["id"], day, meal, kcal)
     food_id = whole_id(body.get("food_id"), "food_id")
     with db.conn() as c:
         food = need_food(c, food_id, user["id"])
@@ -1122,20 +1139,27 @@ def copy_group_rows(c, uid: int, g, day: str, meal, body: dict | None = None) ->
 
 @router.post("/entries/copy-meal")
 def copy_meal(user: CurrentUser, body: dict = Body(...)):
-    """Log All (v91): every entry of one meal of from_day (default the day before day) logged again on day, to the same meal
-    unless to_meal is given. meal null means the entries with no meal. Single foods are logged at their own amount and unit
-    (like POST /api/entries), recipe logs again as one group each (like POST /api/entry-groups/{id}/copy). Foods that are gone or
-    hidden are left out. Answers what was made, so the client can offer Undo by deleting it."""
+    """Log All (v91) and Copy (v106): every entry of one meal of from_day (default the day before day) logged again on day, to the
+    same meal unless to_meal is given. meal null means the entries with no meal. all true copies the whole of from_day instead,
+    each entry to its own meal (meal and to_meal are ignored). Single foods are logged at their own amount and unit (like POST
+    /api/entries), recipe logs again as one group each (like POST /api/entry-groups/{id}/copy), an entry with no food (Quick
+    Calories, or a food that was purged) as a copy of itself. Foods that are deleted or hidden are left out. Answers what was made,
+    so the client can offer Undo by deleting it (POST /api/entries/delete)."""
     day = day_str(body.get("day"))
     src = day_str(body.get("from_day")) if body.get("from_day") else (date.fromisoformat(day) - timedelta(days=1)).isoformat()
-    meal = pick(body.get("meal"), MEALS, "meal", nullable=True)
-    to = pick(body["to_meal"], MEALS, "to_meal", nullable=True) if "to_meal" in body else meal
+    whole = body.get("all") is True
+    meal = None if whole else pick(body.get("meal"), MEALS, "meal", nullable=True)
+    to = None if whole else pick(body["to_meal"], MEALS, "to_meal", nullable=True) if "to_meal" in body else meal
     uid = user["id"]
     entries, groups = [], []
     with db.conn() as c:
-        rows = c.execute("SELECT * FROM entries WHERE user_id=? AND day=? AND meal IS ? ORDER BY id", (uid, src, meal)).fetchall()
+        if whole:
+            rows = c.execute("SELECT * FROM entries WHERE user_id=? AND day=? ORDER BY id", (uid, src)).fetchall()
+        else:
+            rows = c.execute("SELECT * FROM entries WHERE user_id=? AND day=? AND meal IS ? ORDER BY id", (uid, src, meal)).fetchall()
         seen = set()
         for r in rows:
+            dest = r["meal"] if whole else to
             gid = r["group_id"]
             if gid is not None:
                 if gid in seen:
@@ -1144,24 +1168,53 @@ def copy_meal(user: CurrentUser, body: dict = Body(...)):
                 g = c.execute("SELECT * FROM entry_groups WHERE id=? AND user_id=?", (gid, uid)).fetchone()
                 if g is None:
                     continue
-                new = copy_group_rows(c, uid, g, day, to)
+                new = copy_group_rows(c, uid, g, day, dest)
                 if new is not None:
                     groups.append(new)
                 continue
-            if r["food_id"] is None or not c.execute(f"SELECT 1 FROM foods f WHERE f.id=? AND {VISIBLE} AND f.id NOT IN "
-                                                     "(SELECT food_id FROM hidden_foods WHERE user_id=?)", (r["food_id"], uid, uid)).fetchone():
+            if r["food_id"] is None:  # Quick Calories or a purged food: the row as it was
+                keep = {k: r[k] for k in r.keys() if k not in ("id", "created_at", "group_id")}
+                entries.append(put_row(c, "entries", {**keep, "day": day, "meal": dest}))
+                continue
+            if not c.execute(f"SELECT 1 FROM foods f WHERE f.id=? AND {VISIBLE} AND f.id NOT IN "
+                             "(SELECT food_id FROM hidden_foods WHERE user_id=?)", (r["food_id"], uid, uid)).fetchone():
                 continue  # a deleted or hidden food stays out, as on Yesterday
             try:
                 f = need_food(c, r["food_id"], uid)
                 amount, unit = check_amount_unit(f, r["amount"], r["unit"] or "")
             except (ValueError, HTTPException):
                 continue
-            entries.append(log_entry(c, uid, f, amount, unit, day, to)["id"])
+            entries.append(log_entry(c, uid, f, amount, unit, day, dest)["id"])
         if not entries and not groups:
-            raise bad("Nothing from that meal can be logged again.")
+            raise bad("Nothing from that day can be logged again." if whole else "Nothing from that meal can be logged again.")
         kcal = c.execute(f"SELECT COALESCE(SUM(kcal),0) AS k FROM entries WHERE user_id=? AND (id IN ({','.join('?' * len(entries)) or 'NULL'}) "
                          f"OR group_id IN ({','.join('?' * len(groups)) or 'NULL'}))", (uid, *entries, *groups)).fetchone()["k"]
     return {"day": day, "meal": to, "entries": entries, "groups": groups, "count": len(entries) + len(groups), "kcal": r1(kcal)}
+
+
+@router.post("/entries/delete")
+def delete_entries(user: CurrentUser, body: dict = Body(...)):
+    """Undo of Log All and Copy (v106): remove my entries (ids) and recipe logs (group_ids) in one transaction. Ids that are not
+    mine or are gone are skipped. Answers how many rows went."""
+    ids, gids = body.get("ids") or [], body.get("group_ids") or []
+    if not isinstance(ids, list) or not isinstance(gids, list):
+        raise bad("ids and group_ids must be lists")
+    ids = sorted({whole_id(i, "ids") for i in ids})
+    gids = sorted({whole_id(i, "group_ids") for i in gids})
+    uid = user["id"]
+    n = 0
+    with db.conn() as c:
+        if ids:
+            marks = ",".join("?" * len(ids))
+            touched = {r["group_id"] for r in c.execute(f"SELECT group_id FROM entries WHERE user_id=? AND id IN ({marks})", (uid, *ids))}
+            n += c.execute(f"DELETE FROM entries WHERE user_id=? AND id IN ({marks})", (uid, *ids)).rowcount
+            for g in touched:
+                drop_empty_group(c, g)
+        if gids:
+            marks = ",".join("?" * len(gids))
+            n += c.execute(f"DELETE FROM entries WHERE user_id=? AND group_id IN ({marks})", (uid, *gids)).rowcount
+            c.execute(f"DELETE FROM entry_groups WHERE user_id=? AND id IN ({marks})", (uid, *gids))
+    return {"deleted": n}
 
 
 # ---------- goals, settings and the day view ----------
@@ -1395,6 +1448,44 @@ def get_day(user: CurrentUser, day: str | None = None):
             "remaining": {k: r1(targets[k] - sums[k]) for k in MACROS},
             "micros": day_micros(rows, mtargets),
             "goals_set": goals_set}  # false until the user saves goals once: Today then shows the default goal with a Change link
+
+
+DAYS_MAX = 62  # GET /api/days answers at most this many days
+
+
+@router.get("/days")
+def get_days(user: CurrentUser, start: str = "", end: str = ""):
+    """The calendar and the week strip (v106): per day totals of start..end (inclusive, at most DAYS_MAX days) with one SELECT,
+    summed through entry_dict like /api/day so every number equals Today's. Days with nothing logged are left out. Targets are
+    today's goals (goals have no history), percent rounds like /api/day. entries counts items as Today lists them."""
+    if not start or not end:
+        raise bad("start and end are required")
+    start, end = day_str(start), day_str(end)
+    span = (date.fromisoformat(end) - date.fromisoformat(start)).days + 1
+    if span < 1:
+        raise bad("end must not be before start")
+    if span > DAYS_MAX:
+        raise bad(f"At most {DAYS_MAX} days at a time")
+    with db.conn() as c:
+        rows = c.execute("SELECT e.*, f.source AS source FROM entries e LEFT JOIN foods f ON f.id=e.food_id "
+                         "WHERE e.user_id=? AND e.day BETWEEN ? AND ? ORDER BY e.id", (user["id"], start, end)).fetchall()
+        goals = read_goals(c, user["id"])
+    targets = {"kcal": float(goals["kcal"])}
+    for key, (pct, kcal_g) in GOAL_KEYS.items():
+        targets[key] = goals["kcal"] * goals[pct] / 100 / kcal_g
+    sums: dict = {}
+    for r in rows:
+        e = entry_dict(r)
+        d = sums.setdefault(e["day"], {**{k: 0.0 for k in MACROS}, "_items": set()})
+        for k in MACROS:
+            d[k] += e[k] or 0
+        d["_items"].add(("g", r["group_id"]) if r["group_id"] is not None else ("e", r["id"]))
+    days = {}
+    for day in sorted(sums):
+        d = sums[day]
+        days[day] = {**{k: r1(d[k]) for k in MACROS}, "entries": len(d["_items"]),
+                     "percent": {k: math.floor(100 * d[k] / targets[k] + 0.5) if targets[k] else 0 for k in MACROS}}
+    return {"start": start, "end": end, "targets": {k: r1(v) for k, v in targets.items()}, "days": days}
 
 
 # ---------- quick lists and favorites ----------

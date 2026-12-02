@@ -192,6 +192,9 @@ GET  /api/foods/search?q=&remote=&source= -> {"results": [Food...]}   # order: u
 POST /api/foods                -> Food    # create custom or AI-confirmed food (source "custom" or "ai"); validates numbers >= 0; since v96 with kcal given a blank carbs, protein or fat is 0, and no serving_amount and no serving_unit mean 1 serving
 GET  /api/foods/{id}           -> Food + {"units": units.available_units(food), "last": {"amount","unit"}|null, "favorite": bool}
 POST /api/entries   {food_id, amount, unit, day?, meal?} -> entry     # meal in breakfast|lunch|dinner|snack|dessert|null; updates last_used
+POST /api/entries   {kcal, day?, meal?} -> entry     # Quick Add Calories (v106): no food, name Quick Calories, unit kcal, zero macros
+GET  /api/days?start=&end= -> {start, end, targets, days}   # v106, see The Calendar
+POST /api/entries/delete {ids, group_ids} -> {deleted}   # v106, Undo of Copy and Log All
 PATCH /api/entries/{id} {amount?, unit?, meal?}   DELETE /api/entries/{id} -> {"deleted": id, "undo": token}   # only own entries; undo puts it back (POST /api/undo, v86)
 GET  /api/preview?food_id=&amount=&unit=  -> units.scale result        # live macros while scrolling the picker
 GET  /api/day?day=YYYY-MM-DD -> {"day","entries":[...],"totals","targets","percent","remaining"}   # day defaults to today (server local date; accept ?tz offset optional)
@@ -779,6 +782,7 @@ POST   /api/entry-groups/{id}/copy {day?, meal?, amount?, unit?} -> recipe log i
 - Hash routes, so the server, sw.js and the auth redirects are unchanged. One table in js/routes.js (no DOM, tested in tests/ui/routes.test.mjs):
   `#/today`, `#/today/log/{groupId}` (recipe log), `#/add`, `#/add/food/{foodId}[?meal=]` (picker), `#/add/recipe/{mealId}[?meal=]` (log checklist),
   `#/recipes`, `#/recipes/{id}`, `#/recipes/{id}/cooking`, `#/settings` (also the legacy `#settings`), `#/saved`, `#/admin`. Ids are positive whole numbers.
+  Since v106 also `#/today/{YYYY-MM-DD}` (Today on a day) and `#/calendar[/{YYYY-MM}]`, both marking the Today tab.
 - Pure helpers: `parseRoute(hash)` (route or null), `formatRoute(name, params)` (hash or null), `routeUrl(name, params, current, inFlow)`,
   `startRoute(hash)` (null for no hash, Today for an unknown route) and `tabOf(name)` (the bottom bar button; it replaces app.js NAV_OF, and
   `params.nav` and the recipe finder rule still win in app.js `navKey`).
@@ -1699,3 +1703,46 @@ GET    /api/photos/{name}  -> image/jpeg, Cache-Control "private, max-age=315360
   finder); Read and Read Without Claude on import; Add Recipe on the tab and the import screen.
 - Tests: tests/ui/rowmatch.test.mjs, recipecards.test.mjs, recipeurl.test.mjs, shellquick.test.mjs, tests/test_core.py (search
   order), tests/test_recipe_search.py (Claude candidates), tests/test_static_shell.py. Shell cache macrolog-shell-v105.
+
+## The Calendar (v106, simplification phase 5)
+- Design from the features study (calendar steps 1 to 5). No new setting, no schema change, no migration.
+- Today on any day: routes `#/today` (the real today) and `#/today/YYYY-MM-DD` (routes.js `:date` segment, util.js `isDate`; a
+  bad date such as 2026-02-30 opens Today). app.js `todayParams`: a date equal to today is never written; `go('today', {})` keeps
+  the day shown (after logging, Back, a repaint), `{ date: null }` is the real today (the Today tab), a URL without a date is
+  today. render() calls api.js `setViewDay`; `viewDay()` is what every write's day() uses, so the picker, + on Add, Log All, recipe
+  logs, the recipe log copy and Save As Recipe all go to the day shown. Moving between days replaces the history entry. After
+  an hour or more hidden the page returns to today (Today repaints, Add redraws).
+- Heading: an h1 button (.day-title) with util.js `dayLabel` (Today, Yesterday, Mon, Nov 30) and a calendar icon; it opens the
+  calendar on that month. Week strip (calendar.js `weekStrip`, .week-strip) under it: 7 buttons (narrow weekday, date, .dot)
+  from util.js `stripDays` (the last 7 days ending today while the day shown is one of them, else the 7 days around it). The day
+  shown is pressed (.on, aria-pressed), the real today is underlined (aria-current date). Dot level from util.js `dayLevel`
+  (barState on calories: ok to 75 percent, near above, over above 100; none with nothing logged); every cell's aria-label is
+  `dayCellLabel` ("Mon, Nov 30, 1458 of 2000 calories, 73 percent, Near Limit"). A horizontal swipe moves 7 days; Left and Right
+  move one day past the edges. Add shows "Adding to Mon, Nov 30." (`addingToText`) while the day is not today, and its first rows
+  are the meals of the day before the day shown, titled `yesterdayTitle(meal, true)` ("Day Before, Lunch").
+- Calendar (calendar.js `renderCalendar`, route `calendar`, params month, day, from): Previous Month and Next Month arrows, the
+  month title, a Today link only on another month; swipe changes month (history replace). util.js `monthGrid(month, weekStart)`
+  gives 5 or 6 whole weeks; `weekStart(navigator.language)` is Sunday for a short region list (US, CA, MX, BR, JP, KR, TW, ...)
+  and bare en, ja, ko, he, hi, th, else Monday. Each cell: a 36 px SVG ring (stroke-dasharray, capped at a full circle, colored by
+  `dayLevel`), the date inside, the calories under it in muted text; neighbour months dimmed, today bold, the day Today showed has
+  a tinted background. The grid draws at once, rings fill when /api/days answers, then the previous month is fetched in idle time.
+  Tapping a date opens Today on it; opened from the heading the calendar leaves history first (ctx.pickDay), so Back leaves Today.
+  Errors say "Could not load totals." with Try Again; a month with nothing says "Nothing logged in November.".
+- Month summary under the grid (util.js `monthSummary`, `averageText`, `loggedDaysText`): averages of logged days up to today,
+  "Logged 22 of 30 days. 15 within goal." (within goal: calories not over). Future days are not counted.
+- GET /api/days?start&end (inclusive, at most 62 days, end not before start, else 400): one SELECT on entries joined to foods,
+  summed per day through entry_dict exactly like /api/day (estimated kcal included), percent rounded like /api/day, targets from
+  today's goals (no goal history, so past days color against the current goal). Answers {start, end, targets, days: {day: {kcal,
+  carbs, protein, fat, entries (items as Today lists them), percent}}}; days with nothing logged are left out. api.js caches
+  answers by start..end for the page's life and clears them on any non GET request.
+- Copy: each meal heading has a quiet Copy to Tomorrow (viewing today) or Copy to Today (any other day) link (util.js `copyTarget`),
+  and Copy Day to Tomorrow or Today sits in .day-links beside the view link. One tap, no confirm: POST /api/entries/copy-meal
+  {from_day, day, meal} or {from_day, day, all: true} (each entry keeps its own meal). Recipe logs copy as one group; an entry
+  with no food (Quick Calories or a purged food) copies as itself. Toast `copiedText` ("Copied 4 items to Tomorrow.") with Undo,
+  which is one POST /api/entries/delete {ids, group_ids} (own rows only, empty groups dropped); Log All's Undo uses it too.
+- Quick Add Calories: util.js `quickKcal` reads a number alone in Add's search box (1 to 5 digits, kcal or cal after it is fine;
+  barcodes are 8 digits or more). The list gets a first row `quickKcalText` ("Log 350 kcal", sub "Quick Calories to Lunch") beside
+  a search of your own foods only. One tap posts {kcal, meal, day}, opens Today and shows the Logged toast with Undo. Today shows
+  the row as "Quick Calories, 350 kcal" (not tappable, x removes it).
+- Tests: tests/test_days.py, tests/ui/calendar.test.mjs, tests/test_static_shell.py. Shell cache macrolog-shell-v106 with
+  /js/calendar.js.

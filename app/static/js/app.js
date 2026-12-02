@@ -1,4 +1,4 @@
-import { api, setUnauthorizedHandler } from './api.js';
+import { api, setUnauthorizedHandler, setViewDay, viewDay } from './api.js';
 import { toast, settleToast } from './toast.js';
 import { h, clear, select, field, message, show, cameraIcon, sourceBadge, kcalCue, checkBlock, stickyActions, ownTag } from './dom.js';
 import {
@@ -6,7 +6,9 @@ import {
   sentence, matchAmount, linePick, newRecipeDraft, recipeAddRow, recipeSetRow, stepsBack, barWidth, barState, debounce, guessMeal, latestGuard, sortByMeal, pageOf, PAGE_SIZE, emptyText,
   entryKey, todayHold, holdFresh, holdTarget, DEFAULT_DISPLAY, searchAction, searchHint, aiFeature, aiFeatureOff, searchSources, LIVE_MS, liveRemote, askClaudeText,
   ownerText, sortRecipes, goalHintText, addListItems, yesterdayMeals, yesterdayTitle, plural, sameMealText, logItemsLabel, MAX_AI_TEXT, CLAUDE_CAP_NOTE, FALLBACK_TEXT, FALLBACK_FAILED,
+  dayLabel, copyTarget, addingToText, quickKcal, quickKcalText,
 } from './util.js';
+import { weekStrip, calendarIcon, renderCalendar } from './calendar.js';
 import { microSection } from './micros.js';
 import { renderSettings } from './settings.js';
 import { viewSwitch, dayTable } from './daytable.js';
@@ -33,7 +35,7 @@ import { refreshLoggedControl, useSettings } from './refresh.js';
 import { startUpdates } from './update.js';
 import { loadPhotoConfig, photoThumb, recipeThumb } from './photo.js';
 import { showPhotoPrompt } from './photoprompt.js';
-import { plusButton, logFood, logRecipe, logGroupAgain, logAll } from './quicklog.js';
+import { plusButton, logFood, logRecipe, logGroupAgain, logAll, copyTo, logQuickKcal } from './quicklog.js';
 import { tabOf, routeUrl, formatRoute, startRoute } from './routes.js';
 
 const main = document.getElementById('main');
@@ -83,6 +85,13 @@ const ctx = {
   newRecipe: (replace) => { state.recipe = newRecipeDraft(); return go('recipe', {}, replace === true); },  // Start From Foods replaces Add Recipe
   importRecipe: () => { state.importBase = state.depth; return go('import', {}); },
   defaultMeal: () => defaultMeal(),
+  // The calendar (v106): a tapped day opens Today on it. Opened from the Today heading, the calendar leaves history first, so
+  // Back from the day leaves Today instead of returning to the calendar.
+  pickDay(d) {
+    const st = history.state || {};
+    if (st.name === 'calendar' && st.params && st.params.from && state.depth > 0) backThen(1, () => go('today', { date: d }, true));
+    else go('today', { date: d }, true);
+  },
   // Draws the screen that is showing again from fresh data (after Undo restores a deleted recipe). Today keeps its place.
   repaint: () => {
     if (!history.state || !history.state.name) return go('today', {}, true);
@@ -163,12 +172,21 @@ const ctx = {
 // fromUrl: the screen was opened from a typed, shared or reloaded URL, so a missing or forbidden item falls back to Today.
 function go(name, params, replace, fromUrl) {
   const d = replace ? state.depth : state.depth + 1;
-  const entry = { name, params: params || {}, d };
+  const entry = { name, params: name === 'today' ? todayParams(params, fromUrl) : params || {}, d };
   if (fromUrl) entry.u = true;
   const url = routeUrl(name, entry.params, location.hash, inRecipeFlow(name, entry.params)) || undefined;  // undefined keeps the URL
   if (replace) history.replaceState(entry, '', url); else history.pushState(entry, '', url);
   state.depth = d;
   return render(entry);
+}
+
+// Today's day (v106): params.date null is the real today, undefined keeps the day Today shows (after logging, Back, a repaint),
+// unless the screen comes from a URL, where no date means today. The real today's date is never written (#/today).
+function todayParams(params, fromUrl) {
+  const p = { ...(params || {}) };
+  const date = p.date === undefined && !fromUrl ? viewDay() : p.date;
+  if (!date || date === localDate()) delete p.date; else p.date = date;
+  return p;
 }
 
 // The food finder and picker while they serve Create Recipe or a recipe row: no URL of their own, a reload goes to the recipe.
@@ -229,7 +247,8 @@ async function render(entry) {
   trackRecipeFlow(entry);
   const screen = SCREENS[entry.name] || SCREENS.today;
   const key = navKey(entry);
-  const hold = entry.name === 'today' && holdFresh(state.hold, localDate()) ? state.hold : null;  // Today repaints in place, see holdToday
+  if (entry.name === 'today') setViewDay((entry.params || {}).date || null);
+  const hold = entry.name === 'today' && holdFresh(state.hold, viewDay()) ? state.hold : null;  // Today repaints in place, see holdToday
   if (!['picker', 'recipelog'].includes(entry.name)) state.hold = null;  // only a row's own screens hand it back to Today
   nav.hidden = entry.name === 'login';
   nav.querySelectorAll('button').forEach((b) => {
@@ -266,7 +285,7 @@ const rowKeys = () => [...main.querySelectorAll('[data-row]')].map((b) => b.data
 // Remembers where Today is (scroll and the row e, if any) so the next Today render restores it.
 function holdToday(e) {
   const key = e ? entryKey(e) : null;
-  state.hold = todayHold(window.scrollY, key, key == null ? 0 : rowKeys().indexOf(key), localDate());
+  state.hold = todayHold(window.scrollY, key, key == null ? 0 : rowKeys().indexOf(key), viewDay());
 }
 const refreshToday = (e) => { holdToday(e); return go('today', {}, true); };
 function restoreToday(hold) {
@@ -288,7 +307,22 @@ function restoreToday(hold) {
 
 nav.addEventListener('click', (e) => {
   const b = e.target.closest('button[data-go]');
-  if (b) { state.hold = null; go(b.dataset.go, {}, false); }
+  if (b) { state.hold = null; go(b.dataset.go, b.dataset.go === 'today' ? { date: null } : {}, false); }  // the Today tab is always today
+});
+
+// Back after a while (v106): when the page shows again after an hour or more hidden, a past or future day returns to today, and
+// Today repaints (a new day may have begun).
+const AWAY_MS = 60 * 60 * 1000;
+let hiddenAt = 0;
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) { hiddenAt = Date.now(); return; }
+  const away = hiddenAt && Date.now() - hiddenAt >= AWAY_MS;
+  hiddenAt = 0;
+  if (!away || !state.user) return;
+  const name = history.state && history.state.name;
+  setViewDay(null);
+  if (name === 'today') go('today', { date: null }, true);
+  else if (name === 'add') render(history.state);
 });
 
 // The screen URL waiting for sign-in, kept for the tab so single sign-on (which leaves the page) comes back to it too.
@@ -395,8 +429,10 @@ async function loginScreen(root) {
 // the order is Calorie Split, the macro bars, Micro Nutrients (Refresh Nutrients inside it), then the meals;
 // wide screens keep their columns. Save As Recipe is in a three dot menu on each meal heading, and the List or Table choice is
 // one quiet link under the entries (it still saves today_view).
-async function todayScreen(root) {
-  const d = await api.day(localDate());
+async function todayScreen(root, params) {
+  const today = localDate();
+  const shown = params.date || today;
+  const d = await api.day(shown);
   const suggest = await sameAsYesterday(d);
   const bars = [['kcal', 'Calories', ''], ['carbs', 'Carbs', ' g'], ['protein', 'Protein', ' g'], ['fat', 'Fat', ' g']].map(([k, label, unit]) => {
     const text = progressText(d.totals[k], d.targets[k], d.percent[k], unit);
@@ -409,10 +445,20 @@ async function todayScreen(root) {
       h('div', { class: 'bar-left' }, remainingText(d.remaining[k], unit)));
   });
   const status = h('div', { 'aria-live': 'polite' });
+  // Copy (v106): one tap copies a meal or the day to Today, or to Tomorrow while Today is shown, with Undo on the toast.
+  const target = copyTarget(d.day, today);
+  const copyBtn = (text, aria, meal) => {
+    const b = h('button', { class: 'link-btn copy-btn', type: 'button', 'aria-label': aria, onclick: async () => {
+      b.disabled = true;
+      try { await copyTo(d.day, target, meal, () => refreshToday()); } catch (err) { b.disabled = false; show(status, message(err.message, 'error')); }
+    } }, text);
+    return b;
+  };
   const groups = () => groupByMeal(d.entries).map((g) => {
     const wrap = h('div', { class: 'meal-group' });
-    const save = saveMealBox(g, status);
+    const save = saveMealBox(g, status, d.day);
     wrap.append(h('div', { class: 'group-head' }, h('h2', { class: 'group' }, g.label, h('span', null, fmtNum(g.kcal, 0) + ' kcal')),
+      copyBtn('Copy to ' + target.label, 'Copy ' + g.label + ' to ' + target.label, g.meal),
       menuButton(wrap, [{ key: 'save', label: 'Save As Recipe' }], 'More for ' + g.label, () => save.ask(), { btnClass: 'row-menu-btn', wrapClass: 'row-menu' })),
     h('ul', { class: 'list' }, g.entries.map((e) => entryRow(e, root))), save.el);
     return wrap;
@@ -436,7 +482,8 @@ async function todayScreen(root) {
     if (!d.entries.length) body.appendChild(message('Nothing logged yet. Tap Scan, or Add in the tab bar.'));
     if (d.entries.length && view === 'table') body.appendChild(dayTable(d.entries, { display: disp, onOpen: openEntry, onDelete: removeEntry }));
     else groups().forEach((g) => body.appendChild(g));
-    if (canTable) body.appendChild(viewSwitch(view, (v) => { paint(v); ctx.saveDisplay({ today_view: v }).catch(() => {}); }));
+    if (canTable) body.appendChild(h('div', { class: 'day-links' }, copyBtn('Copy Day to ' + target.label, null, undefined),
+      viewSwitch(view, (v) => { paint(v); ctx.saveDisplay({ today_view: v }).catch(() => {}); })));
   };
   const view = todayView(disp);
   paint(view);
@@ -445,8 +492,13 @@ async function todayScreen(root) {
   // Until goals are saved once, the default goal is named with a Change link, so a 3000 kcal default is never silently assumed (v89).
   const goalHint = d.goals_set === false ? h('p', { class: 'sub goal-hint' }, goalHintText(d.targets.kcal),
     h('button', { class: 'link-btn', type: 'button', onclick: () => go('settings') }, 'Change')) : null;
-  root.appendChild(h('section', { class: 'screen wide' }, h('div', { class: 'today-head' }, h('h1', null, 'Today'),
-    h('button', { class: 'btn primary scan-btn', type: 'button', onclick: () => go('scan', { autostart: true }) }, cameraIcon(), 'Scan')), goalHint, grid));
+  // The heading names the day shown and opens the month calendar (v106); the week strip under it opens a day in one tap.
+  const title = dayLabel(d.day, today);
+  const heading = h('h1', null, h('button', { class: 'day-title', type: 'button', 'aria-label': title + ', open calendar',
+    onclick: () => go('calendar', { month: d.day.slice(0, 7), day: d.day, from: true }) }, title, calendarIcon()));
+  const strip = weekStrip(d.day, (day) => go('today', { date: day }, true));
+  root.appendChild(h('section', { class: 'screen wide' }, h('div', { class: 'today-head' }, heading,
+    h('button', { class: 'btn primary scan-btn', type: 'button', onclick: () => go('scan', { autostart: true }) }, cameraIcon(), 'Scan')), strip, goalHint, grid));
 }
 
 // One tap suggestion on Today (v91, logging audit P6): while the meal of the moment has nothing logged today and yesterday had
@@ -477,7 +529,8 @@ async function removeRow(e) {
 
 function entryRow(e, root) {
   const recipe = isRecipeLog(e);
-  const sub = (recipe ? recipeAmountText(e.amount, e.unit) : unitText(e.amount, e.unit)) + ' - ' + fmtNum(e.kcal, 0) + ' kcal';
+  const quick = e.food_id == null && e.unit === 'kcal';  // Quick Calories (v106): the amount is the calories, said once
+  const sub = quick ? fmtNum(e.kcal, 0) + ' kcal' : (recipe ? recipeAmountText(e.amount, e.unit) : unitText(e.amount, e.unit)) + ' - ' + fmtNum(e.kcal, 0) + ' kcal';
   const title = e.brand ? e.name + ' (' + e.brand + ')' : e.name;
   const open = () => openRow(e);
   const del = h('button', { class: 'icon-btn', type: 'button', 'aria-label': 'Remove ' + e.name, 'data-row': entryKey(e), onclick: async () => {
@@ -490,7 +543,7 @@ function entryRow(e, root) {
 
 // Save As Recipe for one meal group, opened from the heading's three dot menu (v94): a checklist of that group's entries, all ticked.
 // Returns { el, ask }: el holds the form while it is open and is empty otherwise.
-function saveMealBox(g, status) {
+function saveMealBox(g, status, day) {
   const box = h('div', { class: 'save-meal' });
   const reset = () => show(box, null);
   function ask() {
@@ -507,7 +560,7 @@ function saveMealBox(g, status) {
       const ids = tickedIds(rows.map((x) => x.r), rows.map((x) => x.box.checked));
       if (save.disabled) return;
       try {
-        const m = await api.mealFromMeal(name.input.value.trim(), g.meal, ids, localDate());
+        const m = await api.mealFromMeal(name.input.value.trim(), g.meal, ids, day);
         toast('Saved recipe "' + m.name + '".');
         reset();
       } catch (err) { show(status, message(err.message, 'error')); }
@@ -556,6 +609,8 @@ function addScreen(root, params) {
   // remote false: own foods only (short text while typing); true: the databases too.
   async function search(remote) {
     const text = q.value.trim();
+    const qk = ing ? null : quickKcal(text);
+    if (qk) remote = false;  // a number is calories: only my own foods are searched beside the Log row
     const mine = ++searchSeq;
     state.addQuery = text;
     const act = searchAction(dbSource, text, remote, aiOn);
@@ -581,9 +636,9 @@ function addScreen(root, params) {
       // + logs a result at once with the last amount, or the package's own serving for a new food (server side, v90)
       const rows = r.map((f) => foodRow(foodTitle(f), [ownTag(f), (f.label_text || unitText(f.serving_amount, f.serving_unit)) + ' - ' + fmtNum(f.kcal, 0) + ' kcal'],
         () => go('picker', { foodId: f.id }), ing ? null : plusButton(f.name, () => logFood(f, null, null, defaultMeal())), f, f.source));
-      const askNow = ask && (claudeFirst || (remote && !r.length));
-      show(listBox, h('div', null, r.length ? null : empty,
-        r.length || askNow ? h('ul', { class: 'list' }, askNow && claudeFirst ? ask : null, rows, askNow && !claudeFirst ? ask : null) : null));
+      const askNow = ask && (claudeFirst || (remote && !r.length)) && !qk;
+      show(listBox, h('div', null, r.length || qk ? null : empty,
+        r.length || askNow || qk ? h('ul', { class: 'list' }, qk ? kcalRow(qk) : null, askNow && claudeFirst ? ask : null, rows, askNow && !claudeFirst ? ask : null) : null));
     } catch (e) { if (mine === searchSeq) show(listBox, message(e.message, 'error')); }
   }
 
@@ -591,6 +646,22 @@ function addScreen(root, params) {
   function askRow(text) {
     return h('li', { class: 'item ask-claude' }, h('button', { class: 'item-main', type: 'button', onclick: () => askClaude(text, ++searchSeq) },
       h('span', { class: 'item-title' }, askClaudeText(text)), h('span', { class: 'item-sub' }, 'One estimate to check before saving ', sourceBadge('ai', true))));
+  }
+
+  // Quick Add Calories (v106): a number alone in the box is one row "Log 350 kcal" that logs it at once to the meal of the moment
+  // and the day shown, then opens Today with Undo on the toast.
+  function kcalRow(n) {
+    let first = true;
+    const meal = defaultMeal();
+    const run = async (b) => {
+      b.disabled = true;
+      try {
+        await logQuickKcal(n, meal, () => { if (first) { first = false; return go('today', {}, true); } return ctx.repaint(); });
+      } catch (e) { b.disabled = false; show(listBox, message(e.message, 'error')); }
+    };
+    const b = h('button', { class: 'item-main', type: 'button', onclick: () => run(b) },
+      h('span', { class: 'item-title' }, quickKcalText(n)), h('span', { class: 'item-sub' }, 'Quick Calories to ' + MEAL_LABELS[meal]));
+    return h('li', { class: 'item quick-kcal' }, b);
   }
 
   // One Claude estimate for the typed description, with no dialog (pressing Search with the Claude source is the choice). Nothing is saved until the draft is checked.
@@ -662,6 +733,7 @@ function addScreen(root, params) {
   root.appendChild(h('section', { class: 'screen wide add' },
     ing ? h('div', { class: 'bar' }, h('button', { class: 'btn ghost', type: 'button', onclick: ctx.back }, 'Back')) : null,
     ing ? h('h1', null, matching ? 'Find Ingredient' : 'Add Ingredient') : null,
+    !ing && viewDay() !== localDate() ? h('p', { class: 'sub adding-to' }, addingToText(viewDay(), localDate())) : null,
     matching && matching.label ? h('p', { class: 'sub' }, 'For: ' + matching.label) : null,
     h('div', { class: 'row add-scan' },
       h('button', { class: 'btn primary scan-btn', type: 'button', onclick: () => go('scan', { autostart: true }) }, cameraIcon(), 'Scan Barcode'), labelBtn),
@@ -716,10 +788,10 @@ async function quickList(kind, meal, plus) {
 // Log All and a toggle that shows its items; then favorites, recently logged foods and recipes together, sorted by use
 // (util.js addListItems), 20 at a time with Show More.
 async function oneList(meal) {
-  const d = localDate();
+  const d = viewDay();  // the day Today shows (v106): its day before fills the first rows
   const [fav, rec, yest, list] = await Promise.all([api.quick('favorites', d), api.recentFoods(60), api.quick('yesterday', d), api.meals('all'), loadPhotoConfig()]);
   const items = addListItems(fav.items, rec.items, sortRecipes(list.meals, 'recent'), meal);
-  const days = yesterdayMeals(yest.items, meal);
+  const days = yesterdayMeals(yest.items, meal).map((g) => ({ ...g, other: d !== localDate() }));
   if (!items.length && !days.length) return message(emptyText('all'));
   const row = (x) => (x.kind === 'recipe' ? recipeRow(x.rec, meal) : quickRow(x.it, meal, true, x.fav));
   return h('div', null, days.length ? h('ul', { class: 'list yesterday-list', 'aria-label': 'Yesterday' }, days.map(yesterdayRow)) : null,
@@ -734,7 +806,7 @@ function yesterdayRow(g) {
       () => go('recipelog', { groupId: it.group_id, copy: true, meal: it.meal, nav: 'add' }), plusButton(it.name, () => logGroupAgain(it, it.meal)), it, null, 'Recipe')
     : foodRow(foodTitle(it.food), unitText(it.amount, it.unit) + ' - ' + fmtNum(it.kcal, 0) + ' kcal',
       pickerOf({ food_id: it.food.id, amount: it.amount, unit: it.unit }, it.meal), plusButton(it.food.name, () => logFood(it.food, it.amount, it.unit, it.meal)), it.food, it.food.source))));
-  const title = yesterdayTitle(g.meal);
+  const title = yesterdayTitle(g.meal, g.other);
   const toggle = h('button', { class: 'item-main', type: 'button', 'aria-expanded': 'false', onclick: () => {
     inner.hidden = !inner.hidden;
     toggle.setAttribute('aria-expanded', inner.hidden ? 'false' : 'true');
@@ -906,7 +978,7 @@ async function autoMatch(root, params) {
 // ---------- settings ----------
 
 const SCREENS = {
-  login: loginScreen, admin: (root) => renderAdmin(root, ctx), today: todayScreen, add: addScreen, lookup: lookupScreen, meal: mealScreen, settings: (root) => renderSettings(root, ctx),
+  login: loginScreen, admin: (root) => renderAdmin(root, ctx), today: todayScreen, calendar: (root, p) => renderCalendar(root, p, ctx), add: addScreen, lookup: lookupScreen, meal: mealScreen, settings: (root) => renderSettings(root, ctx),
   saved: (root) => renderSaved(root, ctx),
   recipes: (root) => renderRecipes(root, ctx),
   recipeview: (root, p) => { if (state.recipe && state.recipe.match) state.recipe = null; return renderRecipeView(root, p, ctx); },

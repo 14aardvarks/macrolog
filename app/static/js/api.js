@@ -18,7 +18,11 @@ function qs(params) {
   return p.length ? '?' + p.map((k) => encodeURIComponent(k) + '=' + encodeURIComponent(params[k])).join('&') : '';
 }
 
+// GET /api/days answers, kept for the page's life by "start..end" (v106). Any write clears them, so a day never shows old totals.
+const daysCache = new Map();
+
 async function request(method, path, opts = {}) {
+  if (method !== 'GET') daysCache.clear();
   const init = { method, credentials: 'same-origin', headers: { Accept: 'application/json' } };
   if (opts.json !== undefined) {
     init.headers['Content-Type'] = 'application/json';
@@ -39,7 +43,21 @@ async function request(method, path, opts = {}) {
   return data;
 }
 
-const day = () => localDate();
+// The day Today shows (v106): every write that takes a day logs to it. null is the real today (worked out at each call, so a
+// page left open past midnight follows the new day). Set by app.js from the Today URL only.
+let viewed = null;
+export function setViewDay(d) { viewed = d && d !== localDate() ? d : null; }
+export const viewDay = () => viewed || localDate();
+const day = () => viewDay();
+function daysRange(start, end) {
+  const key = start + '..' + end;
+  if (!daysCache.has(key)) {
+    const p = request('GET', '/api/days', { query: { start, end } });
+    daysCache.set(key, p);
+    p.catch(() => { if (daysCache.get(key) === p) daysCache.delete(key); });
+  }
+  return daysCache.get(key);
+}
 function photoForm(blob) { const f = new FormData(); f.append('photo', blob, 'photo.jpg'); return f; }
 const get = (p, query) => request('GET', p, { query });
 const send = (m, p, json) => request(m, p, { json: json === undefined ? {} : json });
@@ -69,6 +87,12 @@ export const api = {
   saveMicroGoals: (targets) => send('PUT', '/api/goals/micros', { targets }),
   saveGoals: (g) => send('PUT', '/api/goals', g),
   day: (d) => get('/api/day', { day: d || day() }),
+  days: (start, end) => daysRange(start, end),  // the calendar and week strip; cached until the next write
+  // Copy (v106): one meal (meal, null for no meal) or the whole day (meal undefined) of fromDay logged again on toDay.
+  copyEntries: (fromDay, toDay, meal) => send('POST', '/api/entries/copy-meal', meal === undefined ? { from_day: fromDay, day: toDay, all: true }
+    : { from_day: fromDay, day: toDay, meal }),
+  deleteEntries: (ids, groupIds) => send('POST', '/api/entries/delete', { ids: ids || [], group_ids: groupIds || [] }),  // Undo of Copy and Log All
+  quickKcal: (kcal, meal) => send('POST', '/api/entries', { day: day(), kcal, meal: meal || null }),  // Quick Add Calories
   quick: (kind, d, meal) => get('/api/quick/' + kind, kind === 'yesterday' ? { day: d || day() } : kind === 'recent' && meal && meal !== 'all' ? { meal } : undefined),
   recentFoods: (limit) => get('/api/quick/recent', { limit }),
   // Log All (v91): one meal of yesterday logged again today ({ entries, groups, count, kcal }).

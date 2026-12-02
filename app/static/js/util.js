@@ -439,7 +439,9 @@ export function yesterdayMeals(items, meal) {
   const groups = groupByMeal(items, 'No meal');
   return groups.map((g, i) => ({ g, i })).sort((a, b) => Number(b.g.meal === meal) - Number(a.g.meal === meal) || a.i - b.i).map((x) => x.g);
 }
-export const yesterdayTitle = (meal) => (MEALS.includes(meal) ? 'Yesterday\'s ' + MEAL_LABELS[meal] : 'Yesterday, No Meal');
+// other: Add serves a day that is not today (v106), so the meals are of the day before that day.
+export const yesterdayTitle = (meal, other) => (other ? 'Day Before, ' + (MEALS.includes(meal) ? MEAL_LABELS[meal] : 'No Meal')
+  : MEALS.includes(meal) ? 'Yesterday\'s ' + MEAL_LABELS[meal] : 'Yesterday, No Meal');
 // Log All (v91) and the one tap suggestion on Today.
 export const logItemsLabel = (n) => 'Log ' + n + (n === 1 ? ' Item' : ' Items');
 export function loggedAllText(n, meal) {
@@ -563,6 +565,110 @@ export function dayLabel(ymd, today) {
   const [y, m, d] = ymd.split('-').map(Number);
   return new Date(y, m - 1, d, 12).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
 }
+
+// ---------- the calendar (v106) ----------
+
+const ymdParts = (ymd) => String(ymd).split('-').map(Number);
+const noon = (ymd) => { const [y, m, d] = ymdParts(ymd); return new Date(y, m - 1, d, 12); };
+
+// A real YYYY-MM-DD date (2026-02-30 is not).
+export function isDate(s) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(s))) return false;
+  const [y, m, d] = ymdParts(s);
+  const t = new Date(y, m - 1, d, 12);
+  return t.getFullYear() === y && t.getMonth() === m - 1 && t.getDate() === d;
+}
+export const isMonth = (s) => /^\d{4}-(0[1-9]|1[0-2])$/.test(String(s));
+
+// The first day of the week from the browser language, no setting: Sunday (0) where calendars start on Sunday, else Monday (1).
+const SUNDAY_REGIONS = ['US', 'CA', 'MX', 'BR', 'JP', 'KR', 'TW', 'HK', 'IL', 'PH', 'IN', 'ZA', 'AU', 'SA', 'TH', 'PE', 'CO', 'VE', 'GT', 'PR'];
+const SUNDAY_LANGS = ['en', 'ja', 'ko', 'he', 'hi', 'th'];  // a bare language tag with no region
+export function weekStart(lang) {
+  const parts = String(lang || 'en-US').replace(/_/g, '-').split('-');
+  const region = parts.slice(1).find((p) => /^[A-Za-z]{2}$/.test(p));
+  if (region) return SUNDAY_REGIONS.includes(region.toUpperCase()) ? 0 : 1;
+  return SUNDAY_LANGS.includes(parts[0].toLowerCase()) ? 0 : 1;
+}
+
+// The days of a month view: whole weeks from the week start, 5 or 6 rows (35 or 42 dates), neighbour days included.
+export function monthGrid(month, start) {
+  const first = month + '-01';
+  const back = (noon(first).getDay() - start + 7) % 7;
+  const begin = addDays(first, -back);
+  const [y, m] = ymdParts(first);
+  const len = new Date(y, m, 0).getDate();
+  const n = Math.ceil((back + len) / 7) * 7;
+  return Array.from({ length: n }, (_, i) => addDays(begin, i));
+}
+export const monthOf = (ymd) => String(ymd).slice(0, 7);
+export function addMonths(month, n) {
+  const [y, m] = ymdParts(month + '-01');
+  const t = new Date(y, m - 1 + n, 1, 12);
+  return t.getFullYear() + '-' + pad(t.getMonth() + 1);
+}
+export const monthTitle = (month) => noon(month + '-01').toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
+export const monthName = (month) => noon(month + '-01').toLocaleDateString(undefined, { month: 'long' });
+export const weekdayLetter = (ymd) => noon(ymd).toLocaleDateString(undefined, { weekday: 'narrow' });
+export const dayNumber = (ymd) => String(ymdParts(ymd)[2]);
+
+// The week strip's 7 days: the last 7 days ending today while the shown day is one of them, else the 7 days around it.
+export function stripDays(viewed, today) {
+  const v = viewed || today;
+  const back = Math.round((noon(today) - noon(v)) / 864e5);
+  const first = back >= 0 && back <= 6 ? addDays(today, -6) : addDays(v, -3);
+  return Array.from({ length: 7 }, (_, i) => addDays(first, i));
+}
+export const shiftDays = (days, n) => days.map((d) => addDays(d, n));
+
+// The level of a day for the ring or dot (the bar rule: ok to 75 percent, near above, over above 100), or null with nothing logged.
+export function dayLevel(info, target) {
+  if (!info || !info.entries) return null;
+  return barState(info.kcal, target).level;
+}
+
+// A day cell's accessible name, so color is never the only cue: "Mon, Nov 30, 1458 of 2000 calories, 73 percent, Near Limit".
+export function dayCellLabel(ymd, today, info, target) {
+  const name = dayLabel(ymd, today) + (ymd === today || ymd === addDays(today, -1) ? ', ' + noon(ymd).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : '');
+  if (!info || !info.entries) return name + ', nothing logged';
+  const { cue } = barState(info.kcal, target);
+  return name + ', ' + fmtNum(info.kcal, 0) + ' of ' + fmtNum(target, 0) + ' calories, ' + (info.percent ? info.percent.kcal : 0) + ' percent' + (cue ? ', ' + cue : '');
+}
+
+// The month summary under the calendar: averages over logged days up to today (a blank day is a missed log, not a fast) and how
+// many of the month's days so far were logged and not over the calorie goal. null when no day so far is logged.
+export function monthSummary(days, month, today, targets) {
+  const [y, m] = ymdParts(month + '-01');
+  const len = new Date(y, m, 0).getDate();
+  const last = monthOf(today) === month ? Number(today.slice(8)) : today < month ? 0 : len;
+  const logged = [];
+  for (let i = 1; i <= last; i++) {
+    const d = month + '-' + pad(i);
+    if (days && days[d] && days[d].entries) logged.push(days[d]);
+  }
+  if (!logged.length) return null;
+  const avg = (k) => logged.reduce((a, x) => a + (x[k] || 0), 0) / logged.length;
+  const within = logged.filter((x) => barState(x.kcal, targets && targets.kcal).level !== 'over').length;
+  return { logged: logged.length, of: last, within, avg: { kcal: avg('kcal'), protein: avg('protein'), carbs: avg('carbs'), fat: avg('fat') } };
+}
+export const averageText = (s) => 'Average ' + fmtNum(s.avg.kcal, 0) + ' kcal, ' + fmtNum(s.avg.protein, 0) + ' g protein, '
+  + fmtNum(s.avg.carbs, 0) + ' g carbs, ' + fmtNum(s.avg.fat, 0) + ' g fat';
+export const loggedDaysText = (s) => 'Logged ' + s.logged + ' of ' + plural(s.of, 'day') + '. ' + s.within + ' within goal.';
+
+// Copy (v106): a meal or the day shown goes to Today, or to Tomorrow while Today is shown. { day, label }.
+export function copyTarget(viewed, today) {
+  return viewed === today ? { day: addDays(today, 1), label: 'Tomorrow' } : { day: today, label: 'Today' };
+}
+export const copiedText = (n, label) => 'Copied ' + plural(n, 'item') + ' to ' + label + '.';
+export const addingToText = (ymd, today) => 'Adding to ' + dayLabel(ymd, today) + '.';
+
+// Quick Add Calories (v106): the search box holds just a number of calories (1 to 5 digits, kcal or cal after it is fine).
+// Barcodes are 8 digits or more, so they never read as calories. The number, or null.
+export function quickKcal(text) {
+  const m = /^\s*(\d{1,5})\s*(k?cals?)?\s*$/i.exec(String(text == null ? '' : text));
+  const n = m ? Number(m[1]) : 0;
+  return n > 0 ? n : null;
+}
+export const quickKcalText = (n) => 'Log ' + n + ' kcal';
 
 // ---------- targets ----------
 

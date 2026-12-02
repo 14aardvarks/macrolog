@@ -872,3 +872,48 @@ label.btn.busy { opacity: .5; pointer-events: none; }
 .import-foods { margin-top: 16px; }
 .import-note { margin-top: 8px; }
 .photo-chooser .stack { display: flex; flex-direction: column; gap: 8px; }
+
+/* The calendar (v106): the Today heading opens it, the week strip under it, the month grid with rings. */
+.day-title { display: inline-flex; align-items: center; gap: 6px; min-height: 44px; padding: 0; border: 0; background: transparent;
+  color: inherit; font: inherit; cursor: pointer; text-align: left; }
+.day-title .icon { color: var(--accent); flex: none; }
+.week-strip { display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px; margin: 8px 0 12px; touch-action: pan-y; user-select: none; }
+.day-cell { display: flex; flex-direction: column; align-items: center; gap: 2px; min-height: 56px; padding: 4px 0 6px; border: 0;
+  border-radius: 12px; background: transparent; color: var(--text); cursor: pointer; font: inherit; }
+.day-w { font-size: .75rem; color: var(--muted); }
+.day-n { font-size: 1rem; font-weight: 600; line-height: 1.4; padding: 0 2px; border-bottom: 2px solid transparent; }
+.day-cell.is-today .day-n { border-bottom-color: var(--accent); }
+.day-cell.on { background: var(--accent); color: var(--accent-text); }
+.day-cell.on .day-w { color: var(--accent-text); }
+.day-cell.on.is-today .day-n { border-bottom-color: var(--accent-text); }
+.dot { width: 7px; height: 7px; border-radius: 50%; background: transparent; }
+.dot.ok { background: var(--accent); }
+.dot.near { background: var(--bar-near); }
+.dot.over { background: var(--bar-over); }
+.day-cell.on .dot { box-shadow: 0 0 0 2px var(--card); }
+.day-links { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px 16px; margin: 0 0 12px; }
+.day-links .view-switch { margin: 0; }
+.group-head .copy-btn { flex: none; white-space: nowrap; }
+.adding-to { margin: 0 0 8px; }
+.calendar .cal-head { display: flex; align-items: center; gap: 4px; margin-bottom: 8px; }
+.calendar .cal-head h1 { flex: 1; margin: 0; text-align: center; font-size: 1.25rem; }
+.cal-nav { font-size: 1.75rem; }
+.cal-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 2px; touch-action: pan-y; user-select: none; }
+.cal-wd { text-align: center; font-size: .75rem; color: var(--muted); padding-bottom: 4px; }
+.cal-cell { display: flex; flex-direction: column; align-items: center; min-height: 58px; padding: 2px 0; border: 0; border-radius: 10px;
+  background: transparent; color: var(--text); font: inherit; cursor: pointer; }
+.cal-cell.other { opacity: .45; }
+.cal-cell.on { background: var(--track); }
+.cal-ring { position: relative; width: 36px; height: 36px; }
+.cal-ring .ring { position: absolute; inset: 0; }
+.cal-n { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-size: .875rem; }
+.cal-cell.is-today .cal-n { font-weight: 700; color: var(--accent); }
+.ring-track { fill: none; stroke: var(--track); stroke-width: 3; }
+.ring-arc { fill: none; stroke: transparent; stroke-width: 3; stroke-linecap: round; }
+.ring-arc.ok { stroke: var(--accent); }
+.ring-arc.near { stroke: var(--bar-near); }
+.ring-arc.over { stroke: var(--bar-over); }
+.cal-kcal { min-height: 1.1em; font-size: .6875rem; color: var(--muted); line-height: 1.1; }
+.cal-foot { margin-top: 12px; }
+.cal-foot p { margin: 0 0 4px; }
+@media (min-width: 900px) { .calendar { max-width: 560px; } .cal-cell { min-height: 68px; } }

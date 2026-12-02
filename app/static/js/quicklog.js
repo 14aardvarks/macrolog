@@ -6,7 +6,7 @@ import { h } from './dom.js';
 import { toast } from './toast.js';
 import { photosOn } from './photo.js';
 import { showPhotoPrompt } from './photoprompt.js';
-import { loggedText, loggedAllText, plusLabel, amountText } from './util.js';
+import { loggedText, loggedAllText, plusLabel, amountText, copiedText } from './util.js';
 import { removedText } from './trash.js';
 import { recipeAmountText, logStart } from './recipeimport.js';
 
@@ -68,10 +68,29 @@ export async function logAll(meal, after) {
   const r = await api.copyMeal(meal);
   if (after) await after();
   const t = toast(loggedAllText(r.count, r.meal), { undo: async () => {
-    for (const id of r.entries) await api.deleteEntry(id);
-    for (const id of r.groups) await api.deleteGroup(id);
+    await api.deleteEntries(r.entries, r.groups);
     t.undone = true;
     if (after) await after();
   } });
   return t;
+}
+
+// Copy (v106): one meal (meal, null for no meal) or the whole day (meal undefined) of fromDay logged again on target.day, at once
+// with no confirm. The toast says "Copied 4 items to Tomorrow." and Undo removes all of it in one request.
+export async function copyTo(fromDay, target, meal, after) {
+  const r = await api.copyEntries(fromDay, target.day, meal);
+  if (after) await after();
+  const t = toast(copiedText(r.count, target.label), { undo: async () => {
+    await api.deleteEntries(r.entries, r.groups);
+    t.undone = true;
+    if (after) await after();
+  } });
+  return t;
+}
+
+// Quick Add Calories (v106): kcal alone to meal on the day shown, then after (Today), with Undo.
+export async function logQuickKcal(kcal, meal, after) {
+  const e = await api.quickKcal(kcal, meal);
+  if (after) await after();
+  return loggedToast(loggedText(e.name, kcal + ' kcal', e.meal), e.name, () => api.deleteEntry(e.id), after);
 }
