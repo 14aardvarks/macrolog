@@ -550,14 +550,23 @@ async def search_foods(user: CurrentUser, q: str = "", remote: int = 1, source: 
     where, params = like_filter(q)
     if source != "all":
         where, params = f"{where} AND f.source=?", [*params, source]
+    uid = user["id"]
     with db.conn() as c:
         favs = c.execute(f"SELECT f.* FROM favorites v JOIN foods f ON f.id=v.food_id "
-                         f"WHERE v.user_id=? AND {where} AND {VISIBLE} ORDER BY f.name", [user["id"], *params, user["id"]]).fetchall()
-        local = c.execute(f"SELECT f.* FROM foods f WHERE {where} AND {VISIBLE} ORDER BY length(f.name), f.name LIMIT 20",
-                          [*params, user["id"]]).fetchall()
+                         f"WHERE v.user_id=? AND {where} AND {VISIBLE} ORDER BY f.name", [uid, *params, uid]).fetchall()
+        # Issue #58: my own past foods first. Foods I made, then foods I logged (most recent first) or put in one of my recipes,
+        # then everything else by name length. "own" tags them in the lists (Yours).
+        local = c.execute(f"SELECT f.*, CASE WHEN f.created_by=? THEN 0 WHEN lu.used_at IS NOT NULL THEN 1 "
+                          f"WHEN EXISTS(SELECT 1 FROM meal_items mi JOIN meals m ON m.id=mi.meal_id WHERE mi.food_id=f.id AND m.user_id=?) THEN 2 "
+                          f"ELSE 3 END AS own_rank FROM foods f LEFT JOIN last_used lu ON lu.food_id=f.id AND lu.user_id=? "
+                          f"WHERE {where} AND {VISIBLE} ORDER BY own_rank, lu.used_at DESC, length(f.name), f.name LIMIT 20",
+                          [uid, uid, uid, *params, uid]).fetchall()
+        mine = {r["id"] for r in favs} | {r["id"] for r in local if r["own_rank"] < 3}  # favorites are mine too
     results = [food_dict(r) for r in favs]
     seen = {f["id"] for f in results}
     results += [f for f in map(food_dict, local) if f["id"] not in seen]
+    for f in results:
+        f["own"] = f["id"] in mine
     if not remote:
         return {"results": results}
     seen = {f["id"] for f in results}
@@ -574,7 +583,7 @@ async def search_foods(user: CurrentUser, q: str = "", remote: int = 1, source: 
                 continue  # unusable remote data is skipped, not fatal
             if saved["id"] not in seen:
                 seen.add(saved["id"])
-                results.append(saved)
+                results.append({**saved, "own": False})
     return {"results": results}
 
 

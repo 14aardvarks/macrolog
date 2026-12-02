@@ -103,7 +103,7 @@ export function renderSignIn(cfg, me0) {
 export const FULL_CLAUDE_HELP = [
   'Off by default.',
   sentence('When on, Claude helps on its own when a search or a barcode finds nothing, fills blank nutrients on Refresh Nutrients '
-    + 'and checks every line on Match With Claude'),
+    + 'and checks every line when a recipe is matched With Claude'),
   sentence('It needs a Claude key and stays inside the monthly request limit'),
 ].join(' ');
 

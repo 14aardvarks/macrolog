@@ -217,6 +217,21 @@ def test_search_order_saves_remote_and_dedupes(env, a, b):
     assert "Zebra rice" in other and other[0] != "Zebra rice"
 
 
+def test_search_puts_my_own_past_foods_first_and_tags_them(env, a, b):
+    """Issue #58: foods I made, then foods I logged (latest first), ahead of shorter names from anyone else; own is true for mine."""
+    theirs = food(b, BREAD | {"name": "Couscous"})
+    mine = food(a, BREAD | {"name": "Couscous, whole wheat pearl"})
+    logged = food(b, BREAD | {"name": "Couscous salad"})
+    a.post("/api/entries", json={"food_id": logged["id"], "amount": 1, "unit": "slice"})
+    env["search_result"] = []
+    got = a.get("/api/foods/search", params={"q": "couscous"}).json()["results"]
+    assert [f["id"] for f in got] == [mine["id"], logged["id"], theirs["id"]]
+    assert [f["own"] for f in got] == [True, True, False]
+    other = b.get("/api/foods/search", params={"q": "couscous"}).json()["results"]
+    assert [f["id"] for f in other][:2] == [theirs["id"], logged["id"]] and other[-1]["id"] == mine["id"]  # b made two of them
+    assert all("own_rank" not in f for f in got)
+
+
 def test_search_matches_brand_words_and_escapes_wildcards(env, a):
     food(a, BREAD | {"name": "Loaf", "brand": "Sunny Bakery"})
     food(a, BREAD | {"name": "100% Juice", "brand": None})

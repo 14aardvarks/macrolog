@@ -1,4 +1,4 @@
-// Import Recipe: the source (text, photos or a web address), then a short review. Save Recipe saves it at once with every
+// Add Recipe (was Import Recipe): the source (a web address, text or photos), then a short review. Save Recipe saves it at once with every
 // ingredient as an unmatched line (zero nutrition until matched) and opens the recipe screen, where the ingredients are matched
 // in place (js/ingrows.js, v77 issue #49). Matching is optional and never blocks saving.
 import { api } from './api.js';
@@ -8,8 +8,8 @@ import { importPhotoChoice, loadPhotoConfig } from './photo.js';
 import { stepsEditor } from './steps.js';
 import { sentence, aiFeature, aiFeatureOff, CLAUDE_CAP_NOTE, unitPreviewText } from './util.js';
 import {
-  parseIngredientText, reviewDraft, reviewBody, blankRow, importUnitOptions, photoPick, PHOTOS_TEXT, reviewFlag, pkgNote, estimateNote, tidyAmountBox,
-  urlCheck, urlImportOn, importKinds, startKind, sourceLink, URL_MAX,
+  parseIngredientText, reviewDraft, reviewBody, blankRow, importUnitOptions, photoPick, reviewFlag, pkgNote, estimateNote, tidyAmountBox,
+  urlCheck, urlImportOn, inputKind, sourceLink,
   NOTE_MAX, noteCheck, NOTE_LABEL, NOTE_HINT, NOTE_EXAMPLES, RERUN_LABEL, RERUN_TEXT, canRerun, rerunInput, claudeRead,
 } from './recipeimport.js';
 
@@ -18,6 +18,10 @@ const bar = (ctx) => h('div', { class: 'bar' }, h('button', { class: 'btn ghost'
 
 // ---------- step 1: source ----------
 
+// Phase 4 (audit P9): one box for a web address or the recipe text, with Read. A web address goes to the URL import (when the
+// administrator allows it), anything else to the text import. Photos opens the chooser and reading starts as soon as photos are
+// picked. The note for Claude is folded away. Read Without Claude splits pasted lines locally; when Claude is not usable or at the
+// monthly cap, Read does that on its own and the review says so. Start From Foods at the foot builds a recipe from foods instead.
 // ctx.flow.input keeps { kind, text, url, files, note } for the visit, so Back from the review screen finds them again.
 // params.rerun (Rerun With Notes on the review screen): the same screen with everything still filled in. The review in ctx.flow.draft
 // is not replaced until the new read succeeds, so Back, Cancel and a failed read leave it exactly as it was.
@@ -29,78 +33,57 @@ export async function renderImport(root, ctx, params) {
   try { st = await api.aiStatus(); } catch (e) { st = { enabled: false }; }
   loadPhotoConfig();  // fresh for the review screen's Use As Recipe Photo
   const aiOn = aiFeature(st, 'recipe');
-  // Read With Claude is a plain button: pressing it is the choice, so nothing asks first. At the monthly cap the buttons are
-  // off with one quiet note.
-  const capped = aiOn && !(st.remaining > 0);
-  const status = h('div', { 'aria-live': 'polite' });
-  const panel = h('div');
-  const cancelRerun = rerun ? h('button', { class: 'btn ghost', type: 'button', onclick: ctx.back }, 'Cancel') : null;
-  // Web Address shows only when the administrator allows URL import and Claude is usable for this user.
+  const capped = aiOn && !(st.remaining > 0);  // at the monthly cap nothing is sent to Claude
+  const claudeOk = aiOn && !capped;
   const urlOn = urlImportOn(st);
-  input.kind = startKind(input, urlOn);  // Web Address first and chosen by default when available (rerun keeps the source Claude read)
-  const kinds = importKinds(urlOn);
-  const tabs = h('div', { class: 'tabs', role: 'tablist', 'aria-label': 'Recipe source' }, kinds.map(([k, label]) =>
-    h('button', { type: 'button', role: 'tab', 'data-kind': k, onclick: () => { input.kind = k; input.picked = true; paint(); } }, label)));
-  const urlBox = field('Recipe web address', { type: 'url', inputmode: 'url', autocomplete: 'url', spellcheck: 'false', value: input.url || '',
-    maxlength: String(URL_MAX), placeholder: 'https://example.com/pancakes', 'aria-describedby': 'import-url-help' });
-  urlBox.input.addEventListener('input', () => { input.url = urlBox.input.value; });
-  urlBox.input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); sendUrl(); } });
-  const urlHelp = h('p', { class: 'sub', id: 'import-url-help' }, sentence('No photo is imported'));
-  const readUrl = h('button', { class: 'btn primary', type: 'button', onclick: sendUrl, disabled: capped }, 'Read With Claude');
-  const capNote = capped ? h('p', { class: 'sub', role: 'status' }, CLAUDE_CAP_NOTE) : null;
-
-  const area = h('textarea', { rows: '10', maxlength: String(MAX_TEXT), autocomplete: 'off', placeholder: 'Paste the recipe or just its ingredient list' });
-  area.value = input.text || '';
+  const status = h('div', { 'aria-live': 'polite' });
+  const area = h('textarea', { rows: '6', maxlength: String(MAX_TEXT), autocomplete: 'off', id: 'import-box', 'aria-describedby': 'import-help',
+    placeholder: urlOn ? 'https://example.com/pancakes, or paste the recipe' : 'Paste the recipe or just its ingredient list' });
+  area.value = input.kind === 'url' ? input.url || '' : input.text || '';
   area.addEventListener('input', () => { input.text = area.value; });
+  const help = h('p', { class: 'sub', id: 'import-help' }, !aiOn
+    ? (aiFeatureOff(st, 'recipe') ? 'Claude recipe import is turned off on this server' : 'Claude is not set up for you') + ', so Read puts each line on its own row.'
+    : capped ? 'Monthly Claude limit reached, so Read puts each line on its own row.'
+      : urlOn ? 'Claude reads a web address, a whole page of text or photos of the ingredient list.' : 'Claude reads a whole page of text or photos of the ingredient list.');
   const note = field(NOTE_LABEL, { autocomplete: 'off', value: input.note || '', maxlength: String(NOTE_MAX), 'aria-describedby': 'import-note-help' });
   note.input.addEventListener('input', () => { input.note = note.input.value; });
-  const noteBox = h('div', { class: 'import-note' }, note, h('p', { class: 'sub', id: 'import-note-help' }, NOTE_HINT + ' ', NOTE_EXAMPLES));
+  const noteBox = h('details', { class: 'more import-note', open: rerun || !!input.note }, h('summary', null, 'Add a Note for Claude'),
+    note, h('p', { class: 'sub', id: 'import-note-help' }, NOTE_HINT + ' ', NOTE_EXAMPLES));
   let chosen = input.files || [];  // the photos stay chosen when the screen comes back (Back from review, Rerun With Notes)
   const files = h('input', { type: 'file', accept: 'image/*', multiple: '', class: 'visually-hidden', onchange: onFiles });
-  const fileList = h('p', { class: 'sub' }, 'No photos chosen.');
-  const fileText = () => (chosen.length ? chosen.length + (chosen.length === 1 ? ' photo: ' : ' photos: ') + chosen.map((f) => f.name).join(', ') : 'No photos chosen.');
-  fileList.textContent = fileText();
+  const fileList = h('p', { class: 'sub', 'aria-live': 'polite' });
+  const paintFiles = () => {
+    fileList.textContent = chosen.length ? chosen.length + (chosen.length === 1 ? ' photo, ' : ' photos, ') + chosen.map((f) => f.name).join(', ') : '';
+    fileList.hidden = !chosen.length;
+  };
+  paintFiles();
   const photoNote = h('div', { 'aria-live': 'polite' });
+  const readBtn = h('button', { class: 'btn primary import-read', type: 'button', onclick: readAny }, 'Read');
+  const photosBtn = claudeOk ? h('label', { class: 'btn import-photos' }, 'Photos', files) : null;
+  const splitBtn = claudeOk && !rerun ? h('button', { class: 'link-btn import-split', type: 'button', onclick: splitLocal }, 'Read Without Claude') : null;
+  const cancelRerun = rerun ? h('button', { class: 'btn ghost', type: 'button', onclick: ctx.back }, 'Cancel') : null;
+  const busy = (on) => { readBtn.disabled = on; if (photosBtn) photosBtn.classList.toggle('disabled', on); };
 
-  const readText = h('button', { class: 'btn primary', type: 'button', onclick: sendText, disabled: capped }, 'Read With Claude');
-  const splitText = h('button', { class: 'btn', type: 'button', onclick: splitLocal }, 'Split Lines Without Claude');
-  const readPhotos = h('button', { class: 'btn primary', type: 'button', disabled: capped || !chosen.length, onclick: sendPhotos }, 'Read With Claude');
-  const noAi = aiOn ? null : message((aiFeatureOff(st, 'recipe') ? 'Claude recipe import is turned off on this server' : 'Claude is not set up for you')
-    + ', so paste the ingredient list and split the lines without Claude.');
-
-  function paint() {
-    tabs.querySelectorAll('button').forEach((b) => b.setAttribute('aria-selected', b.dataset.kind === input.kind ? 'true' : 'false'));
-    show(status, null);
-    if (input.kind === 'url') {
-      show(panel, h('div', null, urlBox, urlHelp, noteBox, h('div', { class: 'row wrap' }, readUrl, cancelRerun), capNote));
-    } else if (input.kind === 'photos') {
-      show(panel, h('div', null,
-        h('p', { class: 'sub' }, PHOTOS_TEXT),
-        aiOn ? [h('label', { class: 'btn' }, 'Choose or Take Photos', files), fileList, photoNote, noteBox, h('div', { class: 'row wrap' }, readPhotos, cancelRerun), capNote] : noAi));
-    } else {
-      show(panel, h('div', null,
-        h('label', { class: 'field' }, h('span', null, 'Recipe text'), area),
-        h('p', { class: 'sub' }, 'Split Lines Without Claude reads one ingredient per line. Claude copes with whole pages.'),
-        aiOn ? noteBox : noAi, h('div', { class: 'row wrap' }, aiOn ? readText : null, rerun ? null : splitText, cancelRerun), capNote));
-    }
-  }
   function onFiles() {
     const pick = photoPick(Array.prototype.slice.call(files.files || []));
+    files.value = '';
+    if (!pick.files.length) return;
     chosen = pick.files;
     input.files = chosen;
     show(photoNote, pick.warning ? message(pick.warning, 'error') : null);
-    fileList.textContent = fileText();
-    readPhotos.disabled = capped || !chosen.length;
+    paintFiles();
+    sendPhotos();  // reading starts as soon as photos are picked
   }
   const done = (draft) => {
     ctx.flow.draft = draft;
     if (rerun) ctx.back();  // the review this rerun came from shows the new result in its place
     else ctx.go('importreview');
   };
-  function splitLocal() {
+  function splitLocal(auto) {
     const r = parseIngredientText(area.value);
-    if (!r.ingredients.length) { show(status, message('Paste at least one ingredient line first.', 'error')); return; }
-    done(reviewDraft(r, { warnings: [] }));
+    if (!r.ingredients.length) { show(status, message('Paste at least one ingredient line first.', 'error')); area.focus(); return; }
+    input.kind = 'text';
+    done(reviewDraft(r, { warnings: auto === true ? [sentence('Read without Claude, one ingredient per line')] : [] }));
   }
   // One Claude read: a failure shows inline here and the review (if any) stays as it was; only a result replaces it.
   async function read(kind, send, extra) {
@@ -111,47 +94,67 @@ export async function renderImport(root, ctx, params) {
   // The note is checked first, so a request that would be refused is never sent.
   function noteOk() {
     const n = noteCheck(note.input.value);
-    if (n.error) { show(status, message(n.error, 'error')); note.input.focus(); }
+    if (n.error) { noteBox.open = true; show(status, message(n.error, 'error')); note.input.focus(); }
     return !n.error;
   }
-  async function sendText() {
+  async function readAny() {
     const text = area.value;
-    if (!text.trim()) { show(status, message('Paste the recipe text first.', 'error')); return; }
+    const kind = inputKind(text);
+    if (kind === 'empty') {
+      if (rerun && chosen.length && input.kind === 'photos') { sendPhotos(); return; }
+      show(status, message(urlOn ? 'Paste a web address or the recipe text first.' : 'Paste the recipe text first.', 'error'));
+      area.focus();
+      return;
+    }
+    if (kind === 'url') {
+      if (!urlOn) { show(status, message(aiOn ? 'Reading a web address is off on this server. Paste the recipe text instead.' : 'Paste the recipe text instead of a web address.', 'error')); area.focus(); return; }
+      if (capped) { show(status, message(CLAUDE_CAP_NOTE, 'error')); return; }
+      const c = urlCheck(text);
+      if (c.error) { show(status, message(c.error, 'error')); area.focus(); return; }
+      if (!noteOk()) return;
+      busy(true);
+      try {
+        input.kind = 'url';
+        input.url = c.url;
+        show(status, message('Claude is reading the page...'));
+        await read('url', (n) => api.recipeFromUrl(c.url, n));
+      } finally { busy(false); }
+      return;
+    }
+    if (!claudeOk) { splitLocal(true); return; }
     if (!noteOk()) return;
-    readText.disabled = true;
+    busy(true);
     try {
+      input.kind = 'text';
       show(status, message('Claude is reading the recipe...'));
       await read('text', (n) => api.recipeFromText(text, n));
-    } finally { readText.disabled = capped; }
-  }
-  async function sendUrl() {
-    if (readUrl.disabled) return;
-    const c = urlCheck(urlBox.input.value);
-    if (c.error) { show(status, message(c.error, 'error')); urlBox.input.focus(); return; }
-    if (!noteOk()) return;
-    readUrl.disabled = true;
-    try {
-      show(status, message('Claude is reading the page...'));
-      await read('url', (n) => api.recipeFromUrl(c.url, n));
-    } finally { readUrl.disabled = capped; }
+    } finally { busy(false); }
   }
   async function sendPhotos() {
-    if (!noteOk()) return;
-    readPhotos.disabled = true;
+    if (!chosen.length || !noteOk()) return;
+    busy(true);
     try {
+      input.kind = 'photos';
       show(status, message('Preparing photos...'));
       const forms = new FormData();
       for (let i = 0; i < chosen.length; i++) forms.append('images', await toJpeg(chosen[i]), 'recipe' + (i + 1) + '.jpg');
       show(status, message('Claude is reading the recipe...'));
       await read('photos', (n) => { if (n) forms.append('note', n); return api.recipeFromPhotos(forms); }, { photoFiles: chosen.slice() });  // offered as the recipe photo on review
-    } catch (e) { show(status, message(e.message, 'error')); } finally { readPhotos.disabled = capped || !chosen.length; }
+    } catch (e) { show(status, message(e.message, 'error')); } finally { busy(false); }
   }
+  area.addEventListener('keydown', (e) => { if (e.key === 'Enter' && inputKind(area.value) === 'url') { e.preventDefault(); readAny(); } });
 
-  root.appendChild(h('section', { class: 'screen import' }, bar(ctx), h('h1', null, rerun ? RERUN_LABEL : 'Import Recipe'),
-    h('p', { class: 'sub' }, rerun ? RERUN_TEXT : sentence('Bring in the recipe, check it and save it. You match the ingredients on the recipe screen after')),
-    tabs, panel, status));
-  paint();
-  if (rerun) note.input.focus();
+  root.appendChild(h('section', { class: 'screen import' }, bar(ctx), h('h1', null, rerun ? RERUN_LABEL : 'Add Recipe'),
+    rerun ? h('p', { class: 'sub' }, RERUN_TEXT) : null,
+    h('label', { class: 'field', for: 'import-box' }, h('span', null, urlOn ? 'Web address or recipe text' : 'Recipe text'), area),
+    help,
+    fileList, photoNote,
+    h('div', { class: 'row wrap import-acts' }, readBtn, photosBtn, cancelRerun),
+    splitBtn ? h('p', { class: 'import-alt' }, splitBtn) : null,
+    claudeOk ? noteBox : null,
+    status,
+    rerun ? null : h('p', { class: 'import-alt import-foods' }, h('button', { class: 'link-btn', type: 'button', onclick: () => ctx.newRecipe(true) }, 'Start From Foods'))));
+  if (rerun) { noteBox.open = true; note.input.focus(); }
 }
 
 // ---------- step 1: review ----------
@@ -174,23 +177,28 @@ export function renderReview(root, ctx) {
   const status = h('div', { 'aria-live': 'polite' });
   const name = field('Recipe name', { value: draft.name, autocomplete: 'off' });
   name.input.addEventListener('input', () => { draft.name = name.input.value; });
-  const servings = field('Servings (optional)', { value: draft.servings, inputmode: 'decimal', autocomplete: 'off' });
+  const servings = field('Servings', { value: draft.servings, inputmode: 'decimal', autocomplete: 'off' });
   servings.input.addEventListener('input', () => { draft.servings = servings.input.value; });
   const list = h('ol', { class: 'review-lines' });
   const warns = (draft.warnings || []).map((w) => h('li', null, sentence(w)));
 
-  // One compact row per ingredient: amount, unit (weights and volumes, no unit for "to taste"; a row's older unit stays as an extra
-  // option), name and note,
-  // then x. The fields write straight into the row, so untouched ones keep exactly what Claude filled (amountBoxValue keeps the exact
-  // number until the amount text is edited). A package or fuzzy unit with no printed size shows its typical weight under it.
+  // Phase 4 (audit P14): one compact line per ingredient. Amount and unit stay as fields on the line, so Claude's units can be checked
+  // and fixed at a glance (weights and volumes, no unit for "to taste"; a row's older unit stays as an extra option). The name and note
+  // read as plain text; tapping them opens the name, note and Remove for that one line. The fields write straight into the row, so
+  // untouched ones keep exactly what Claude filled (amountBoxValue keeps the exact number until the amount text is edited). A package
+  // or fuzzy unit with no printed size shows its typical weight under the line.
+  let openRow = null;  // the row whose name and note are open
   function rowNode(r, i) {
     const n = i + 1;
     const input = (cls, label, attrs) => h('input', { type: 'text', class: 'review-in ' + cls, autocomplete: 'off', 'aria-label': label + ' of ingredient ' + n, ...attrs });
     const amount = input('review-amount', 'Amount', { value: r.amount == null ? '' : r.amount, inputmode: 'decimal', maxlength: '20' });
     const unit = unitControl(importUnitOptions(), String(r.unit == null ? '' : r.unit).trim(), { 'aria-label': 'Unit of ingredient ' + n });
     unit.classList.add('review-unit');
-    const nm = input('review-name', 'Name', { value: r.name || '', placeholder: 'Ingredient', maxlength: '200' });
-    const note = input('review-note', 'Note', { value: r.note || '', placeholder: 'Note', maxlength: '200' });
+    const nameText = () => (String(r.name || '').trim() || 'Ingredient') + (String(r.note || '').trim() ? ', ' + r.note.trim() : '');
+    const open = openRow === r;
+    const textBtn = h('button', { class: 'review-text', type: 'button', 'aria-expanded': open ? 'true' : 'false', 'aria-label': 'Edit ingredient ' + n + ', ' + nameText(),
+      onclick: () => { openRow = open ? null : r; paintRows(); const li = list.children[i]; const f = li && li.querySelector(open ? '.review-text' : '.review-name'); if (f) f.focus(); } },
+    h('span', { class: 'review-name-text' }, String(r.name || '').trim() || 'Ingredient'), String(r.note || '').trim() ? h('span', { class: 'ing-note' }, ', ' + r.note.trim()) : null);
     const flag = h('p', { class: 'sub review-flag', id: 'flag-' + i });
     const paintFlag = () => {
       const t = reviewFlag(r);
@@ -206,17 +214,31 @@ export function renderReview(root, ctx) {
       if (!tidyAmountBox(r)) return;
       amount.value = r.amount;
       unit.value = r.unit;
-      note.value = r.note;
+      const t = textBtn.querySelector('.ing-note');
+      if (t) t.textContent = ', ' + r.note; else if (r.note) textBtn.appendChild(h('span', { class: 'ing-note' }, ', ' + r.note));
+      const nb = list.children[i] && list.children[i].querySelector('.review-note');
+      if (nb) nb.value = r.note;
       changed();
     });
     unit.addEventListener('change', () => { r.unit = unit.value; changed(); });
-    nm.addEventListener('input', () => { r.name = nm.value; changed(); });
-    note.addEventListener('input', () => { r.note = note.value; });
     paintFlag();
-    return h('li', { class: 'review-row' },
-      h('div', { class: 'review-fields' }, amount, unit, nm, note,
-        h('button', { class: 'icon-btn review-remove', type: 'button', 'aria-label': 'Remove ingredient ' + n + (r.name ? ', ' + r.name : ''),
-          onclick: () => { draft.rows.splice(i, 1); paintRows(); const b = list.querySelector('li:nth-child(' + Math.min(i + 1, draft.rows.length) + ') .review-amount'); if (b) b.focus(); } }, '×')),
+    let editor = null;
+    if (open) {
+      const nm = input('review-name', 'Name', { value: r.name || '', placeholder: 'Ingredient', maxlength: '200' });
+      const note = input('review-note', 'Note', { value: r.note || '', placeholder: 'Note', maxlength: '200' });
+      nm.addEventListener('input', () => { r.name = nm.value; changed(); });
+      note.addEventListener('input', () => { r.note = note.value; });
+      const close = () => { openRow = null; paintRows(); const b = list.children[i] && list.children[i].querySelector('.review-text'); if (b) b.focus(); };
+      [nm, note].forEach((x) => x.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === 'Escape') { e.preventDefault(); close(); } }));
+      editor = h('div', { class: 'review-edit' }, nm, note,
+        h('div', { class: 'row wrap' },
+          h('button', { class: 'btn small', type: 'button', onclick: close }, 'Done'),
+          h('button', { class: 'btn small ghost danger-text', type: 'button', 'aria-label': 'Remove ingredient ' + n + (r.name ? ', ' + r.name : ''),
+            onclick: () => { draft.rows.splice(i, 1); openRow = null; paintRows(); const b = list.querySelector('li:nth-child(' + Math.min(i + 1, draft.rows.length) + ') .review-amount'); if (b) b.focus(); } }, 'Remove')));
+    }
+    return h('li', { class: 'review-row' + (open ? ' open' : '') },
+      h('div', { class: 'review-fields' }, amount, unit, textBtn),
+      editor,
       flag);
   }
   // Typical weights before saving, looked up once per unit and name and kept on the draft for the visit.
@@ -239,7 +261,7 @@ export function renderReview(root, ctx) {
     clear(list);
     draft.rows.forEach((r, i) => list.appendChild(rowNode(r, i)));
     if (!draft.rows.length) list.appendChild(h('li', { class: 'sub' }, 'No ingredients yet.'));
-    if (focusLast) { const last = list.querySelector('li:last-child .review-name'); if (last) last.focus(); }
+    if (focusLast) { const last = list.querySelector('li:last-child .review-name') || list.querySelector('li:last-child .review-amount'); if (last) last.focus(); }
     lookup();
   }
   const save = h('button', { class: 'btn primary review-save', type: 'button', onclick: async () => {
@@ -260,12 +282,12 @@ export function renderReview(root, ctx) {
     stepsEditor(draft));
 
   root.appendChild(h('section', { class: 'screen import review' }, bar(ctx), h('h1', null, 'Check the Recipe'),
-    h('p', { class: 'sub' }, sentence('Fix anything that looks wrong, then tap Save Recipe. You match the ingredients on the recipe screen')),
+    h('p', { class: 'sub' }, sentence('Check the amounts and units, tap a name to change it, then Save Recipe')),
     sourceNode(draft.sourceUrl),
     warns.length ? h('ul', { class: 'warnings', role: 'alert' }, warns) : null,
     h('div', { class: 'grid2 review-head' }, name, servings),
     h('h2', null, 'Ingredients'), list,
-    h('button', { class: 'btn', type: 'button', onclick: () => { draft.rows.push(blankRow()); paintRows(true); } }, 'Add Ingredient'),
+    h('button', { class: 'btn', type: 'button', onclick: () => { const r = blankRow(); draft.rows.push(r); openRow = r; paintRows(true); } }, 'Add Ingredient'),
     steps,
     importPhotoChoice(draft),
     status,

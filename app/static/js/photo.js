@@ -313,6 +313,37 @@ export async function recipePhotoAction(key, meal, say, undone) {
   return '';
 }
 
+// Photo in a recipe card's menu (phase 4, audit P12): one small dialog with the same choices as the hero's menu (Upload Photo, Take
+// Photo, Paste Image Link, Remove Photo). Resolves what recipePhotoAction resolves, or '' on Cancel or Escape.
+export function photoChooser(meal, say, undone) {
+  return new Promise((resolve) => {
+    const previous = document.activeElement;
+    const btns = photoMenuItems(meal, photosOn()).map((it) => h('button', { class: 'btn' + (it.danger ? ' danger-text' : ''), type: 'button',
+      onclick: () => { done(); resolve(recipePhotoAction(it.key, meal, say, undone)); } }, it.label));
+    const cancel = h('button', { class: 'btn ghost', type: 'button', onclick: () => { done(); resolve(''); } }, 'Cancel');
+    const all = [...btns, cancel];
+    const box = h('div', { class: 'notice photo-chooser', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'photo-chooser-title' },
+      h('h2', { id: 'photo-chooser-title' }, photoButtonLabel(meal, photosOn())),
+      h('div', { class: 'stack' }, all));
+    const overlay = h('div', { class: 'overlay' }, box);
+    function onKey(e) {
+      if (e.key === 'Escape') { e.preventDefault(); done(); resolve(''); return; }
+      if (e.key !== 'Tab') return;
+      const i = all.indexOf(document.activeElement);
+      e.preventDefault();
+      all[(i + (e.shiftKey ? all.length - 1 : 1) + all.length) % all.length].focus();
+    }
+    function done() {
+      document.removeEventListener('keydown', onKey, true);
+      overlay.remove();
+      if (previous && previous.focus && document.body.contains(previous)) previous.focus();
+    }
+    document.addEventListener('keydown', onKey, true);
+    document.body.appendChild(overlay);
+    all[0].focus();
+  });
+}
+
 // The hero at the top of the recipe screen: the photo full width (cover, at most about 40vh tall; an upload, else a pasted link)
 // or the placeholder, with an Add Photo (or Change Photo) menu over its corner for editors: Upload Photo, Take Photo, Paste Image
 // Link and Remove Photo. Shown while photos are on, or when the recipe has a link, or for an editor (so a link can be pasted

@@ -1,7 +1,7 @@
 // Pure helpers for matching ingredients on the recipe screen (v77, issue #49). No DOM access, safe to import from node.
 // The recipe is saved first with every ingredient unmatched; each row is then matched in place, one compact line per ingredient.
 import { qtyText, unitWord, fmtNum, sentence, matchedAmountText } from './util.js';
-import { unmatchedIds, MATCH_MAX } from './recipeimport.js';
+import { unmatchedIds, MATCH_MAX, PREVIOUS_CUE } from './recipeimport.js';
 
 // ---------- row state machine ----------
 // unmatched: no food and no suggestion waiting. suggested: a suggestion with a food waits for Accept or Change. accepted: a food is
@@ -16,37 +16,56 @@ export function rowState(item, proposal) {
   return proposal && proposal.food ? 'suggested' : 'unmatched';
 }
 
-// What each state offers: the buttons on the row (primary) and the entries of its three dot menu. aiOn: Claude is usable for this
-// user. canRemove: more than one row is left (a recipe keeps at least one). Issue #56: an unmatched or suggested row offers Search Again
-// (inline search), Scan Barcode and Use Claude, each a single tap; the primary action stays on the row, the rest sit in the menu.
-//   unmatched: + (finds the best pick, one free request) and, with Claude, the Claude sparkle.  suggested: Accept.  check: Edit Amount.
-//   accepted and skipped: nothing on the row, everything in the menu.
+// What each state offers (phase 4, audit P6): the buttons on the row and the actions of its one panel. Tapping a row's line opens
+// the panel: an inline search (Change) with Scan Barcode and More Options beside it, the amount editor for a row with a food, Skip
+// or Unskip, and Remove. No three dot menus. aiOn: Claude is usable for this user (Ask Claude is a row at the foot of the search
+// results). canRemove: more than one row is left (a recipe keeps at least one).
+//   unmatched: Find (opens the panel).  suggested: Accept.  check: Edit Amount.  accepted and skipped: nothing, tap the line.
 export function rowActions(state, opts) {
   const o = opts || {};
-  const menu = (keys) => keys.filter((k) => k !== 'remove' || o.canRemove !== false);
+  const tail = (keys) => keys.filter((k) => k !== 'remove' || o.canRemove !== false);
   const claude = o.aiOn ? ['claude'] : [];
   switch (state) {
-    case 'suggested': return { primary: ['accept'], menu: menu(['search', 'scan', ...claude, 'find', 'skip', 'remove']) };
-    case 'accepted': return { primary: [], menu: menu(['change', 'scan', 'find', 'amount', 'grams', 'skip', 'remove']) };
-    case 'check': return { primary: ['amount'], menu: menu(['grams', 'change', 'scan', 'find', 'skip', 'remove']) };
-    case 'skipped': return { primary: [], menu: menu(['unskip', 'remove']) };
-    default: return { primary: ['match', ...claude], menu: menu(['search', 'scan', 'find', 'skip', 'remove']) };
+    case 'suggested': return { row: ['accept'], panel: tail(['search', ...claude, 'scan', 'find', 'skip', 'remove']) };
+    case 'accepted': return { row: [], panel: tail(['amount', 'search', 'scan', 'find', 'skip', 'remove']) };
+    case 'check': return { row: ['amount'], panel: tail(['amount', 'search', 'scan', 'find', 'skip', 'remove']) };
+    case 'skipped': return { row: [], panel: tail(['unskip', 'remove']) };
+    default: return { row: ['open'], panel: tail(['search', ...claude, 'scan', 'find', 'skip', 'remove']) };
   }
 }
 
 export const ACTION_LABELS = {
-  match: 'Find Match', claude: 'Use Claude', accept: 'Accept', search: 'Search Again', scan: 'Scan Barcode', change: 'Change',
-  find: 'More Options', amount: 'Edit Amount', grams: 'Enter Grams', skip: 'Skip', unskip: 'Unskip', remove: 'Remove',
+  open: 'Find', claude: 'Ask Claude', accept: 'Accept', search: 'Change', scan: 'Scan Barcode', find: 'More Options',
+  amount: 'Edit Amount', skip: 'Skip', unskip: 'Unskip', remove: 'Remove',
 };
 
-// The status chip of a row, in words so color is never the only cue.
-export function rowChip(state, proposal) {
+// The status chip of a row, in words so color is never the only cue. A suggestion says Suggested whoever found it; its source
+// badge says where the food is from.
+export function rowChip(state) {
   if (state === 'accepted') return 'Matched';
   if (state === 'check') return 'Check Amount';
   if (state === 'skipped') return 'Skipped';
-  if (state === 'suggested') return proposal && proposal.method === 'search' ? 'Suggested' : 'Claude Suggests';
+  if (state === 'suggested') return 'Suggested';
   return 'Not Matched';
 }
+
+// Issue #59: a matched or skipped row is one plain line ("2 cup flour") unless Show Details is on; rows that need a look
+// (not matched, suggested, Check Amount) stay open with their chip and details.
+export const isCollapsed = (state, details) => !details && (state === 'accepted' || state === 'skipped');
+
+// The small words after a collapsed line, so nothing important hides: Skipped, Estimated, From Previous Recipe (accepted this visit
+// from an earlier recipe's match).
+export function collapsedMarks(item, state, previous) {
+  const out = [];
+  if (state === 'skipped') return ['Skipped'];
+  if (previous) out.push(PREVIOUS_MARK);
+  if (item && (item.estimated || item.line_estimate)) out.push('Estimated');
+  return out;
+}
+export const PREVIOUS_MARK = PREVIOUS_CUE;
+
+// Show Details appears only when at least one row is collapsed (or the details are on).
+export const collapsibleCount = (items, props) => (items || []).filter((it) => isCollapsed(rowState(it, props && props[it.id]), false)).length;
 
 // The line as the recipe says it: { head: "1 1/2 cup flour", note: "sifted" }. A row built in the app has no imported line and
 // uses its food name and amount.
@@ -70,14 +89,14 @@ export function foodText(food, amount, unit, grams, kcal) {
   return name + ', ' + matchedAmountText(amount, unit, grams) + (kcal == null ? '' : ', ' + fmtNum(kcal, 0) + ' kcal');
 }
 
-// ---------- Match and Match With Claude (issue #56) ----------
-// One block at the top of the Ingredients: the count line, a choice of Match (default, walks the rows one at a time) or Match With
-// Claude (only when Claude is usable; asks nothing, accepts what is confident), Start, and Continue Without Matching. Choosing and
-// tapping Start is the confirmation: no dialog and no cost text.
+// ---------- the Match block (issue #56, phase 4) ----------
+// Matching stays opt in. One line at the top of the Ingredients while rows are open: the count, a choice of Search Only or With Claude
+// (only when Claude is usable) and Match. Both ways accept every confident pick on their own (the same name, an earlier recipe's food,
+// or Claude at medium or high confidence); the rest wait on their rows with Accept. Tapping Match is the confirmation: no dialog.
 
-export const MATCH_MODES = [['walk', 'Match'], ['claude', 'Match With Claude']];
-export const matchModes = (aiOn) => MATCH_MODES.filter(([k]) => k === 'walk' || aiOn);
-export const matchMode = (mode, aiOn) => (mode === 'claude' && aiOn ? 'claude' : 'walk');
+export const MATCH_MODES = [['search', 'Search Only'], ['claude', 'With Claude']];
+export const matchModes = (aiOn) => MATCH_MODES.filter(([k]) => k === 'search' || aiOn);
+export const matchMode = (mode, aiOn) => (mode === 'claude' && aiOn ? 'claude' : 'search');
 
 // Rows still open: unmatched or with a suggestion waiting.
 export const openCount = (items, props) => (items || []).filter((it) => {
@@ -85,20 +104,13 @@ export const openCount = (items, props) => (items || []).filter((it) => {
   return s === 'unmatched' || s === 'suggested';
 }).length;
 
-// What the block shows. edit: the viewer can change the recipe. expanded: the Match link was tapped after Continue Without Matching.
-// { choice: the mode choice and Start, dismiss: Continue Without Matching, link: the small Match link of a dismissed recipe }.
-export function matchBlock(meal, props, opts) {
-  const o = opts || {};
-  const open = o.edit ? openCount(meal && meal.items, props) : 0;
-  const dismissed = !!(meal && meal.match_prompt_dismissed);
-  const choice = open > 0 && (!dismissed || !!o.expanded);
-  return { choice, dismiss: choice && !dismissed, link: open > 0 && dismissed && !o.expanded };
-}
+// Whether the block shows: an editor, and at least one row without a food.
+export const matchBlockShows = (meal, props, edit) => !!edit && openCount(meal && meal.items, props) > 0;
 
 // The rows the free search looks up: unmatched rows with no food suggested yet (a row that found nothing before is searched again).
 export const searchIds = (items, props) => unmatchedIds(items).filter((id) => !(props && props[id] && props[id].food));
 
-// A suggestion Match With Claude accepts on its own: the server marked it confident (Search: the same name or an earlier recipe's
+// A suggestion Match accepts on its own: the server marked it confident (Search: the same name or an earlier recipe's
 // food; Claude: a chosen candidate at medium or high confidence).
 export const isConfident = (p) => !!(p && p.food && p.confident === true);
 
@@ -121,45 +133,28 @@ export function chunks(ids, n) {
 
 export const countWord = (n, one, many) => n + ' ' + (n === 1 ? one : many);
 
-// The note after Match With Claude: "Matched 8 ingredients. 3 suggestions are waiting for a look. 1 ingredient had no match."
-export function claudeDoneText(accepted, waiting, none, cost) {
-  const parts = [];
-  parts.push(accepted ? 'Matched ' + countWord(accepted, 'ingredient', 'ingredients') + '.' : 'Nothing was sure enough to match on its own.');
-  if (waiting) parts.push(countWord(waiting, 'suggestion is', 'suggestions are') + ' waiting for a look. Tap Accept on a row or start Match to go through them.');
-  if (none) parts.push(countWord(none, 'ingredient', 'ingredients') + ' had no match.');
-  if (cost) parts.push(cost);
+// The one note after Match (audit P5): "Matched 6 of 8. 1 needs a look. 1 has no match." Matched counts rows with a food, of the rows
+// not skipped; a look is a suggestion waiting or a Check Amount; no match is a row with neither.
+export function matchDoneText(items, props) {
+  let food = 0;
+  let look = 0;
+  let none = 0;
+  let n = 0;
+  for (const it of items || []) {
+    const s = rowState(it, props && props[it.id]);
+    if (s === 'skipped') continue;
+    n += 1;
+    if (s === 'accepted') food += 1;
+    else if (s === 'check') { food += 1; look += 1; } else if (s === 'suggested') look += 1;
+    else none += 1;
+  }
+  const parts = ['Matched ' + food + ' of ' + n + '.'];
+  if (look) parts.push(look + (look === 1 ? ' needs' : ' need') + ' a look.');
+  if (none) parts.push(none + (none === 1 ? ' has' : ' have') + ' no match.');
   return parts.join(' ');
 }
 
-// The note when Match ends: "Matched 5 ingredients. 2 are still open."
-export function walkDoneText(matched, left) {
-  const a = matched ? 'Matched ' + countWord(matched, 'ingredient', 'ingredients') + '.' : 'Nothing was matched.';
-  return left ? a + ' ' + countWord(left, 'ingredient is', 'ingredients are') + ' still open.' : a;
-}
-
 export { MATCH_MAX };
-
-// ---------- Match: one at a time ----------
-// Walks the rows that still need a food (unmatched or suggested), in list order, one at a time with Accept, Search Again, Scan Barcode
-// and Use Claude, plus Skip (leave it for later) and Finish.
-
-export const reviewOrder = (items, props) => (items || []).filter((it) => {
-  const s = rowState(it, props && props[it.id]);
-  return s === 'unmatched' || s === 'suggested';
-}).map((it) => it.id);
-
-// The next place in order after `from` whose row still needs a food (it may have been matched meanwhile), or -1 at the end.
-export function reviewNext(order, items, props, from) {
-  for (let i = (from == null ? -1 : from) + 1; i < order.length; i++) {
-    const it = (items || []).find((x) => x.id === order[i]);
-    const s = it ? rowState(it, props && props[it.id]) : null;
-    if (s === 'unmatched' || s === 'suggested') return i;
-  }
-  return -1;
-}
-
-// "Ingredient 2 of 5" for the walker's heading.
-export const reviewPos = (i, n) => 'Ingredient ' + (i + 1) + ' of ' + n;
 
 // ---------- picking a food in the inline search ----------
 

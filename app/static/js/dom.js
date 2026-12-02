@@ -134,6 +134,11 @@ export function sourceBadge(source, withEstimate) {
   return h('span', { class: 'src-wrap' }, h('span', { class: 'src src-' + source }, label), est ? h('span', { class: 'src-est' }, 'Estimate') : null);
 }
 
+// Issue #58: "Yours" after a search result that is one of my own foods (made, saved, logged or in my recipes), or null.
+export function ownTag(f) {
+  return f && f.own ? h('span', { class: 'src-wrap' }, h('span', { class: 'src src-own' }, 'Yours'), ' ') : null;
+}
+
 // A small cue after calories that the server estimated them from the macros, or null. The words are always shown.
 export function kcalCue(x) {
   return kcalEstimated(x) ? h('span', { class: 'src-wrap' }, h('span', { class: 'src-est kcal-cue' }, KCAL_ESTIMATE_CUE)) : null;

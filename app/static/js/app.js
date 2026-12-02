@@ -1,6 +1,6 @@
 import { api, setUnauthorizedHandler } from './api.js';
 import { toast, settleToast } from './toast.js';
-import { h, clear, select, field, message, show, cameraIcon, sourceBadge, kcalCue, checkBlock, stickyActions } from './dom.js';
+import { h, clear, select, field, message, show, cameraIcon, sourceBadge, kcalCue, checkBlock, stickyActions, ownTag } from './dom.js';
 import {
   MEALS, MEAL_LABELS, parseDecimal, amountText, amountMemo, setAmountFormat, unitLabel, fmtNum, fmtAmount, groupByMeal, checkedItems, canSaveRecipe, applyRowPick, draftFits, localDate, progressText, remainingText,
   sentence, matchAmount, linePick, newRecipeDraft, recipeAddRow, recipeSetRow, stepsBack, barWidth, barState, debounce, guessMeal, latestGuard, sortByMeal, pageOf, PAGE_SIZE, emptyText,
@@ -39,7 +39,7 @@ import { tabOf, routeUrl, formatRoute, startRoute } from './routes.js';
 const main = document.getElementById('main');
 const nav = document.getElementById('nav');
 const state = { user: null, settings: { start_screen: 'today', default_meal: null, amount_format: 'fraction', full_claude: false }, display: DEFAULT_DISPLAY, cleanup: null, depth: 0, draft: null, recipe: null, addQuery: '', labelFiles: null, aiSt: null, claude: null, fallback: null,
-  importInput: null, importDraft: null, importBase: 0, proposals: {}, walks: {}, matchFocus: null, hold: null };  // Import Recipe and matching on the recipe screen  // addQuery (the last Add search), aiSt (last /api/ai/status) and claude (last Claude estimate) live for the session only
+  importInput: null, importDraft: null, importBase: 0, proposals: {}, marks: {}, matchFocus: null, hold: null };  // Import Recipe and matching on the recipe screen  // addQuery (the last Add search), aiSt (last /api/ai/status) and claude (last Claude estimate) live for the session only
 const FINDER = ['add', 'picker', 'scan', 'lookup', 'manual', 'ai'];  // screens New Recipe and the recipe screen's Search Another borrow from Add
 
 // The bottom bar button to mark: params.nav when a screen is opened from another tab, the Recipes tab while a recipe
@@ -80,7 +80,7 @@ const ctx = {
   readLabel(files, barcode) { state.labelFiles = files; return go('ai', barcode ? { barcode } : {}); },
   takeLabelFiles() { const f = state.labelFiles; state.labelFiles = null; return f; },
   // Recipes tab buttons. Import remembers where it started so Save Recipe and Cancel come back to the Recipes tab.
-  newRecipe: () => { state.recipe = newRecipeDraft(); return go('recipe', {}); },
+  newRecipe: (replace) => { state.recipe = newRecipeDraft(); return go('recipe', {}, replace === true); },  // Start From Foods replaces Add Recipe
   importRecipe: () => { state.importBase = state.depth; return go('import', {}); },
   defaultMeal: () => defaultMeal(),
   // Draws the screen that is showing again from fresh data (after Undo restores a deleted recipe). Today keeps its place.
@@ -115,12 +115,8 @@ const ctx = {
     },
     cancel() { state.importDraft = null; state.importInput = null; backThen(state.depth - state.importBase, () => {}); },
     proposals(id) { return state.proposals[id] || (state.proposals[id] = {}); },
-    // Match (issue #56) walks the open rows one at a time. Its place is kept for the session, so Scan Barcode or More Options on a step
-    // returns to the same walk. walk(id) reads it, walk(id, v) sets it, walk(id, null) ends it.
-    walk(id, v) {
-      if (v !== undefined) { if (v) state.walks[id] = v; else delete state.walks[id]; }
-      return state.walks[id] || null;
-    },
+    // Rows accepted this session from an earlier recipe's match, so their collapsed line still says From Previous Recipe.
+    marks(id) { return state.marks[id] || (state.marks[id] = {}); },
     // searchSource is what Search looks in: the Default Search Source (no Source select on Add since v93), as all, off or fdc;
     // Claude estimates are not a database source, so ai means all.
     searchSource() { const s = state.display.search_source; return s === 'off' || s === 'fdc' ? s : 'all'; },
@@ -583,7 +579,7 @@ function addScreen(root, params) {
         if (await claudeFallback(text, act.source, mine, empty)) return;
       }
       // + logs a result at once with the last amount, or the package's own serving for a new food (server side, v90)
-      const rows = r.map((f) => foodRow(foodTitle(f), (f.label_text || unitText(f.serving_amount, f.serving_unit)) + ' - ' + fmtNum(f.kcal, 0) + ' kcal',
+      const rows = r.map((f) => foodRow(foodTitle(f), [ownTag(f), (f.label_text || unitText(f.serving_amount, f.serving_unit)) + ' - ' + fmtNum(f.kcal, 0) + ' kcal'],
         () => go('picker', { foodId: f.id }), ing ? null : plusButton(f.name, () => logFood(f, null, null, defaultMeal())), f, f.source));
       const askNow = ask && (claudeFirst || (remote && !r.length));
       show(listBox, h('div', null, r.length ? null : empty,

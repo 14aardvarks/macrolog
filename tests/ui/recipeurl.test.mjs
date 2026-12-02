@@ -44,14 +44,16 @@ test('the review draft keeps the source address and the save body sends it', () 
   assert.ok(!('source_url' in reviewBody(plain).body));
 });
 
-import { importKinds, startKind } from '../../app/static/js/recipeimport.js';
+import { inputKind } from '../../app/static/js/recipeimport.js';
 
-test('Web Address is the first and default tab when available, else Paste Text then Photos', () => {
-  assert.deepEqual(importKinds(true).map((k) => k[0]), ['url', 'text', 'photos']);
-  assert.deepEqual(importKinds(false).map((k) => k[0]), ['text', 'photos']);
-  assert.equal(startKind({ kind: 'text' }, true), 'url');        // the stored default never hides Web Address
-  assert.equal(startKind({ kind: 'text' }, false), 'text');
-  assert.equal(startKind({ kind: 'photos', picked: true }, true), 'photos');  // a tab picked this visit stays
-  assert.equal(startKind({ kind: 'url', picked: true }, false), 'text');      // not available: falls back
-  assert.equal(startKind(undefined, true), 'url');
+test('Add Recipe has one box: a lone web address reads as a URL, anything else as text (phase 4)', () => {
+  assert.equal(inputKind(' https://example.com/pancakes '), 'url');
+  assert.equal(inputKind('HTTP://a.com/x?y=1'), 'url');
+  assert.equal(inputKind(''), 'empty');
+  assert.equal(inputKind('   '), 'empty');
+  assert.equal(inputKind(null), 'empty');
+  assert.equal(inputKind('https://a.com/x\n2 cups flour'), 'text');  // text that starts with a link stays text
+  assert.equal(inputKind('2 cups flour'), 'text');
+  assert.equal(inputKind('example.com/pancakes'), 'text');
+  assert.equal(inputKind('ftp://a.com/x'), 'text');
 });

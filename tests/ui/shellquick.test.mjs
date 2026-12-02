@@ -20,12 +20,13 @@ test('meal chips only for tags in use, Untagged only beside them, none without t
   assert.deepEqual(recipeTagFilters([{ meals: ['dessert'] }, { meals: [] }]), ['all', 'dessert', 'untagged']);
 });
 
-test('Recipes tab: Sort is a menu, chips are built from what applies', () => {
+test('Recipes tab: one Add Recipe button, then Meal and Sort selects; Owner only once something is shared (phase 4)', () => {
   const r = js('recipes.js');
-  assert.ok(!/select\(RECIPE_SORTS/.test(r), 'Sort is still a select');
-  assert.match(r, /menuButton\(sortBox, RECIPE_SORTS/);
-  assert.match(r, /ownerBox\.hidden = !sharing\(\)/);
-  assert.match(r, /filterBox\.hidden = !tags\.length/);
+  assert.match(r, /select\(RECIPE_SORTS\.map/);
+  assert.ok(!/menuButton\(sortBox/.test(r) && !r.includes("'New Recipe'") && !r.includes("'Import Recipe'"));
+  assert.match(r, /'Add Recipe'/);
+  assert.match(r, /ownerSel\.hidden = !sharing\(\)/);
+  assert.match(r, /mealSel\.hidden = !tags\.length/);
 });
 
 test('first run has two fields and an eye button; Claude drafts have no checkbox', () => {

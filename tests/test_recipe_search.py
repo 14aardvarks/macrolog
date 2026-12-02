@@ -245,3 +245,16 @@ def test_no_rate_limit_means_no_skipped_rows(env):
     m = saved_recipe(env)
     r = search(env, m).json()
     assert r["rate_limited"] is False and not any("skipped" in x for x in r["proposals"])
+
+
+def test_claude_candidates_list_my_own_foods_first(env):
+    """Issue #58: the candidates Claude picks from start with foods I made, then foods I logged, before anyone else's."""
+    with db.conn() as c:
+        cur = c.execute("INSERT INTO foods(source, name, serving_amount, serving_unit, kcal, carbs, protein, fat, created_by) "
+                        "VALUES('custom', 'Butter', 1, 'tbsp', 100, 0, 0, 11, 2)")
+        theirs = cur.lastrowid
+        mine = c.execute("INSERT INTO foods(source, name, serving_amount, serving_unit, kcal, carbs, protein, fat, created_by) "
+                         "VALUES('custom', 'Butter, my cultured', 1, 'tbsp', 100, 0, 0, 11, 1)").lastrowid
+    ids = [f["id"] for f in recipe_ai.local_candidates("butter", 5, "all", 1)]
+    assert ids[:2] == [mine, theirs]
+    assert [f["id"] for f in recipe_ai.local_candidates("butter", 5, "all")][:2] == [theirs, mine]  # no user: shortest name first

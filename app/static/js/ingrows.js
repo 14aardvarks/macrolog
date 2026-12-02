@@ -1,53 +1,43 @@
-// The Ingredients section of the recipe screen (v77, issue #49; matching reworked in issue #56): one compact line per ingredient,
-// matched in place. One block at the top holds the count line, a choice of Match (default: a free search for every open row, then a
-// walk through them one at a time) or Match With Claude (search, then Claude, accepting every confident pick on its own), Start, and
-// Continue Without Matching. Choosing and tapping Start is the confirmation, so no dialog shows. An unmatched row has + (Find Match,
-// the free search for that row) and, when Claude is usable, the Claude sparkle (Use Claude, one tap). Everything else sits in the
-// row's three dot menu. Every change is written at once and the recipe's totals follow live through opts.onMeal.
+// The Ingredients section of the recipe screen (v77, issue #49; matching reworked in issue #56 and in phase 4). One line per
+// ingredient, matched in place. Matching is opt in: while rows are open, one line at the top holds the count, a choice of Search
+// Only or With Claude (only when Claude is usable) and Match. Both accept every confident pick on their own; the rest wait on their
+// rows with Accept. Issue #59: a matched or skipped row is one plain line, Show Details opens them all. Tapping a row's line opens
+// its one panel: the amount editor (rows with a food), an inline search (Change) with Ask Claude, Scan Barcode, More Options, Skip
+// or Unskip, and Remove. Every change is written at once and the recipe's totals follow live through opts.onMeal.
 import { api } from './api.js';
 import { toast } from './toast.js';
-import { h, svg, clear, field, message, show, sourceBadge, unitControl, kcalCue, checkBlock, weightTagNode } from './dom.js';
+import { h, clear, field, message, show, sourceBadge, unitControl, kcalCue, checkBlock, weightTagNode, ownTag } from './dom.js';
 import { unitChoices, fmtNum, sentence, amountMemo, linePick, isMeasureUnit, weightReasonLine, checkReasonLine, CLAUDE_CAP_NOTE, ESTIMATE_SOURCES, weightTag, qtyText, unitWord } from './util.js';
 import {
   parseIngredientLine, PREVIOUS_CUE, AUTO_MATCH_LOADING, AUTO_MATCH_FAILED, autoMatchResult, claudeKeep, AUTO_CLAUDE_FAILED, rateLimitNote,
-  unmatchedIds,
 } from './recipeimport.js';
 import {
-  rowState, rowActions, ACTION_LABELS, rowChip, rowLine, foodText, matchModes, matchMode, matchBlock, openCount, searchIds, claudeIds,
-  confidentIds, chunks, claudeDoneText, walkDoneText, MATCH_MAX, reviewOrder, reviewNext, reviewPos, lineOf, searchStart, topResults,
-  matchedLine, restoreRowBody,
+  rowState, rowActions, ACTION_LABELS, rowChip, rowLine, foodText, matchModes, matchMode, matchBlockShows, searchIds, claudeIds,
+  confidentIds, isConfident, chunks, matchDoneText, MATCH_MAX, lineOf, searchStart, topResults, matchedLine, restoreRowBody,
+  isCollapsed, collapsedMarks, collapsibleCount,
 } from './rowmatch.js';
-import { menuButton } from './menu.js';
 
-// The Claude + face: a small sparkle with a plus, drawn (no emoji, no markup strings).
-function sparkle() {
-  return svg('svg', { viewBox: '0 0 24 24', width: '22', height: '22', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.8',
-    'stroke-linejoin': 'round', 'stroke-linecap': 'round', 'aria-hidden': 'true', focusable: 'false', class: 'icon' },
-  svg('path', { d: 'M10 3l1.6 4.4L16 9l-4.4 1.6L10 15l-1.6-4.4L4 9l4.4-1.6z', fill: 'currentColor' }),
-  svg('path', { d: 'M18 14v6M15 17h6' }));
-}
+const WEIGHTS = ['g', 'kg', 'oz', 'lb'];
+// Kept while the page lives: the last way of matching picked, and Show Details.
+const view = { mode: 'search', details: false };
 
-// meal: the recipe (GET /api/meals/{id}). ctx: app ctx (flow.proposals, flow.find, flow.searchSource, settings, display).
-// opts: { st: /api/ai/status, edit: can change it, onMeal(meal): the recipe changed, status: an aria-live box for notes }.
-// Returns { el, focus(id) }. Nothing matches on its own: the banner at the top offers Match Ingredients (the Auto-Match After Import setting)
-// while rows are unmatched, and Continue Without Matching hides it for good (saved on the recipe).
+// meal: the recipe (GET /api/meals/{id}). ctx: app ctx (flow.proposals, flow.marks, flow.find, flow.searchSource, settings).
+// opts: { st: /api/ai/status, edit: can change it, onMeal(meal): the recipe changed }. Returns { el, focus(id) }.
 export function ingredientSection(meal, ctx, opts) {
   const o = opts || {};
   const st = o.st || { enabled: false };
   const edit = o.edit !== false;
   const aiOn = edit && !!(st && st.enabled && !(st.features && st.features.recipe === false));
   const props = ctx.flow.proposals(meal.id);  // suggestions waiting for Accept, kept for the session (the finder and back keep them)
+  const marks = ctx.flow.marks(meal.id);  // rows accepted this session from an earlier recipe's match: { id: true }
   const busy = {};  // item id -> 'search' | 'claude' while that row's request runs
-  let running = null;  // 'walk' or 'claude' while Start runs its search (and Claude)
-  let mode = 'walk';  // the choice next to Start: Match (default) or Match With Claude
-  let expanded = false;  // the Match link was tapped on a recipe where Continue Without Matching was chosen
-  let panel = null;  // { id, kind: 'search' | 'amount' | 'grams' } the one open editor on a row
+  let running = false;  // Match is running
+  let panel = null;  // the item id whose panel is open
   const status = h('div', { class: 'ing-status-box', 'aria-live': 'polite' });
   const limitNote = h('div', { 'aria-live': 'polite' });
-  const count = h('p', { class: 'match-count ing-count' });
+  const count = h('p', { class: 'match-count ing-count', id: 'ing-count' });
   const checks = h('div');
   const list = h('ul', { class: 'ing-list' });
-  const walkBox = h('div');
   const fail = (e) => show(status, message(e.message, 'error'));
   const say = (t) => show(status, t ? message(t) : null);
   const itemOf = (id) => meal.items.find((x) => x.id === id);
@@ -59,12 +49,15 @@ export function ingredientSection(meal, ctx, opts) {
   const drop = (ids) => ids.forEach((id) => { delete props[id]; });
 
   // ---------- writes ----------
-  async function apply(item, body, focusKey) {
+  // Issue #60: a match or suggestion is only replaced here, once another food is chosen; opening the search, Scan Barcode or More
+  // Options and coming back leaves the row exactly as it was.
+  async function apply(item, body, keepOpen) {
     try {
       setMeal(await api.matchItem(meal.id, item.id, body));
       drop([item.id]);
-      panel = null;
-      paint(item.id, focusKey);
+      delete marks[item.id];
+      if (!keepOpen) panel = null;
+      paint(item.id);
       return true;
     } catch (e) { fail(e); return false; }
   }
@@ -73,10 +66,14 @@ export function ingredientSection(meal, ctx, opts) {
     if (!p.food.id) p.food = await api.createFood(p.food);
     return p.food;
   }
+  const pickBody = (food, p) => ({ food_id: food.id, amount: p.amount, unit: p.unit, ...(p.check ? { check: true } : {}) });
   async function accept(item, p) {
     try {
       const food = await foodOf(p);
-      return await apply(item, { food_id: food.id, amount: p.amount, unit: p.unit, ...(p.check ? { check: true } : {}) });
+      const prev = !!p.from_previous;
+      const ok = await apply(item, pickBody(food, p));
+      if (ok && prev) { marks[item.id] = true; paintRow(item.id); }
+      return ok;
     } catch (e) { fail(e); return false; }
   }
   // Grams typed in an Estimated Weight tag: a match in g with remember, so they become your weight of one of the line's unit.
@@ -91,9 +88,8 @@ export function ingredientSection(meal, ctx, opts) {
   async function pickFood(item, f) {
     try {
       const food = await api.food(f.id);
-      const line = lineOf(item);
       const label = food.units[0];
-      const pick = linePick(food.units, line) || { amount: label.default_amount, unit: label.unit, check: true };
+      const pick = linePick(food.units, lineOf(item)) || { amount: label.default_amount, unit: label.unit, check: true };
       const ok = await apply(item, { food_id: food.id, amount: pick.amount, unit: pick.unit, ...(pick.check ? { check: true } : {}) });
       if (ok) say(sentence('Matched ' + rowLine(item).head + ' to ' + food.name));
       return ok;
@@ -105,7 +101,7 @@ export function ingredientSection(meal, ctx, opts) {
     try {
       setMeal(await api.deleteMealItem(meal.id, item.id));
       drop([item.id]);
-      if (panel && panel.id === item.id) panel = null;
+      if (panel === item.id) panel = null;
       const next = meal.items[Math.min(at, meal.items.length - 1)];
       paint(next && next.id);
       say('');
@@ -118,37 +114,42 @@ export function ingredientSection(meal, ctx, opts) {
     } catch (e) { fail(e); }
   }
 
-  // ---------- one row: + (Search) and Claude + ----------
+  // ---------- one row: the free search and Ask Claude ----------
   const showLimit = (r) => { const t = rateLimitNote(r); show(limitNote, t ? h('p', { class: 'sub match-limit', role: 'status' }, t) : null); };
-  async function searchRow(item) {
-    busy[item.id] = 'search';
-    paintRow(item.id, 'busy');
-    try {
-      const r = await api.matchSearch(meal.id, [item.id], ctx.flow.searchSource());
-      showLimit(r);
-      const { fresh } = autoMatchResult(meal.items, r.proposals);
-      fresh.forEach((p) => { props[p.item_id] = p; });
-      say(null);
-    } catch (e) { fail(e); } finally { delete busy[item.id]; paint(item.id, props[item.id] && props[item.id].food ? 'accept' : 'menu'); }
-  }
-  // Use Claude on one row: a single tap, no dialog (the row is the choice). The monthly cap still applies on the server.
-  async function claudeRow(item) {
-    busy[item.id] = 'claude';
-    paintRow(item.id, 'busy');
-    try {
-      const r = await api.matchIngredients(meal.id, [item.id]);
-      claudeKeep(r.proposals, props).forEach((p) => { props[p.item_id] = p; });
-      say(null);
-    } catch (e) { fail(e); } finally { delete busy[item.id]; paint(item.id, props[item.id] && props[item.id].food ? 'accept' : 'menu'); }
-  }
-  function scanRow(item) { delete props[item.id]; ctx.flow.find(meal, item, 'scan'); }
-
-  // ---------- Start: Match or Match With Claude ----------
   const keep = (r) => {
     const { fresh } = autoMatchResult(meal.items, r.proposals);
     fresh.forEach((p) => { props[p.item_id] = p; });
     return fresh;
   };
+  // Add Ingredient: the free search for the new row, and a confident pick is accepted at once.
+  async function searchRow(item) {
+    busy[item.id] = 'search';
+    paintRow(item.id);
+    let p = null;
+    try {
+      const r = await api.matchSearch(meal.id, [item.id], ctx.flow.searchSource());
+      showLimit(r);
+      keep(r);
+      p = props[item.id];
+    } catch (e) { fail(e); } finally { delete busy[item.id]; }
+    if (p && isConfident(p) && itemOf(item.id)) { await accept(itemOf(item.id), p); say(sentence('Matched ' + rowLine(item).head + ' to ' + p.food.name)); return; }
+    paint(item.id);
+    say(p && p.food ? 'Added ' + rowLine(item).head + '. Check the suggestion and tap Accept.' : 'Added ' + rowLine(item).head + '. Tap the line to find a food.');
+  }
+  // Ask Claude on one row: a single tap, no dialog (the row is the choice). The monthly cap still applies on the server.
+  async function claudeRow(item) {
+    busy[item.id] = 'claude';
+    panel = null;
+    paintRow(item.id);
+    try {
+      const r = await api.matchIngredients(meal.id, [item.id]);
+      claudeKeep(r.proposals, props).forEach((p) => { props[p.item_id] = p; });
+      say(props[item.id] && props[item.id].food ? null : 'Claude found no match for ' + rowLine(item).head + '.');
+    } catch (e) { fail(e); } finally { delete busy[item.id]; paint(item.id); }
+  }
+  function leave(item, how) { ctx.flow.find(meal, item, how); }  // the suggestion stays (issue #60)
+
+  // ---------- Match: Search Only or With Claude ----------
   // The free search for every unmatched row without a food suggested (an earlier recipe's food first, on the server), 40 per request.
   async function searchAll() {
     show(limitNote, null);
@@ -162,37 +163,19 @@ export function ingredientSection(meal, ctx, opts) {
       } finally { ids.forEach((id) => { delete busy[id]; }); }
     }
   }
-  function begin(kind) {
-    running = kind;
+  // Asks nothing. Search, then (With Claude) Claude for every row the search was not sure of (with Full Claude Use for every row except
+  // a previous recipe's food), 15 per request, then accept every confident pick in one write. The rest wait as suggestions.
+  async function runMatch() {
+    if (running) return;
+    const withClaude = matchMode(view.mode, aiOn) === 'claude';
+    running = true;
     status.setAttribute('aria-busy', 'true');
+    panel = null;
     say(AUTO_MATCH_LOADING);
     paintHead();
-  }
-  function end() {
-    running = null;
-    status.removeAttribute('aria-busy');
-  }
-  async function start() {
-    if (running || walk) return;
-    if (matchMode(mode, aiOn) === 'claude') runClaude(); else runWalk();
-  }
-  // Match: search every open row, then walk through them one at a time.
-  async function runWalk() {
-    begin('walk');
-    let note = '';
-    try { await searchAll(); } catch (e) { note = AUTO_MATCH_FAILED; }
-    end();
-    paintRows();
-    say(note || null);
-    startWalk();
-  }
-  // Match With Claude: asks nothing. Search, then Claude for every row the search was not sure of (with Full Claude Use for every
-  // row except a previous recipe's food), 15 per request, then accept every confident pick. The rest wait as suggestions on the rows.
-  async function runClaude() {
-    begin('claude');
     const notes = [];
     try { await searchAll(); } catch (e) { notes.push(AUTO_MATCH_FAILED); }
-    const ask = claudeIds(meal.items, props, ctx.settings.full_claude === true);
+    const ask = withClaude ? claudeIds(meal.items, props, ctx.settings.full_claude === true) : [];
     if (ask.length) {
       let left = null;  // the monthly cap: nothing is sent at the cap, with one quiet note
       try { left = (await api.aiStatus()).remaining; } catch (e) { left = null; }
@@ -208,177 +191,91 @@ export function ingredientSection(meal, ctx, opts) {
         }
       }
     }
-    let accepted = 0;
     const sure = confidentIds(meal.items, props);
     if (sure.length) {
       try {
         const rows = [];
         for (const id of sure) {
           const p = props[id];
-          const food = await foodOf(p);
-          rows.push({ id, food_id: food.id, amount: p.amount, unit: p.unit, ...(p.check ? { check: true } : {}) });
+          rows.push({ id, ...pickBody(await foodOf(p), p) });
         }
+        const prev = sure.filter((id) => props[id].from_previous);
         setMeal(await api.matchItems(meal.id, rows));
         drop(rows.map((x) => x.id));
-        accepted = rows.length;
+        prev.forEach((id) => { marks[id] = true; });
       } catch (e) { notes.push(e.message); }
     }
-    end();
+    running = false;
+    status.removeAttribute('aria-busy');
     paint();
-    const open = unmatchedIds(meal.items);
-    const waiting = open.filter((id) => props[id] && props[id].food).length;
-    say([claudeDoneText(accepted, waiting, open.length - waiting, ''), ...notes].join(' '));
-    focusChoice();
-  }
-  async function dismissPrompt() {
-    dismissBtn.disabled = true;
-    try {
-      const m = await api.patchMeal(meal.id, { match_prompt_dismissed: true });
-      meal.match_prompt_dismissed = m.match_prompt_dismissed;
-      expanded = false;
-    } catch (e) { fail(e); } finally { dismissBtn.disabled = false; }
-    paintHead();
-    if (matchLink && !matchLink.hidden) matchLink.focus();
+    say([matchDoneText(meal.items, props), ...notes].join(' '));
+    const first = meal.items.find((it) => ['suggested', 'unmatched', 'check'].includes(rowState(it, props[it.id])));
+    if (first) focusRow(first.id); else count.focus();
   }
 
-  // The block: the count line, the choice (two segments, only Match without Claude), Start and Continue Without Matching.
+  // The block: the count line, the choice (only with Claude) and Match, on one line.
   const modes = matchModes(aiOn);
-  const segBtns = modes.map(([key, label]) => h('button', { class: 'chip match-mode', type: 'button', 'data-mode': key, 'aria-pressed': key === mode ? 'true' : 'false',
-    onclick: () => { mode = key; paintHead(); } }, label));
-  const seg = h('div', { class: 'row match-modes', role: 'group', 'aria-label': 'How to match' }, segBtns);
-  const startBtn = h('button', { class: 'btn primary match-start', type: 'button', onclick: start }, modes.length > 1 ? 'Start' : 'Match');
-  const dismissBtn = h('button', { class: 'btn ghost', type: 'button', onclick: dismissPrompt }, 'Continue Without Matching');
-  const choiceRow = h('div', { class: 'row wrap match-choice' }, modes.length > 1 ? seg : null, startBtn);
-  const matchLink = h('button', { class: 'link-btn match-link', type: 'button', hidden: true,
-    onclick: () => { expanded = true; paintHead(); startBtn.focus(); } }, 'Match');
+  const modeSel = modes.length > 1 ? h('select', { class: 'match-mode', 'aria-label': 'How to match' },
+    modes.map(([k, label]) => h('option', { value: k, selected: k === matchMode(view.mode, aiOn) }, label))) : null;
+  if (modeSel) modeSel.addEventListener('change', () => { view.mode = modeSel.value; });
+  const startBtn = h('button', { class: 'btn primary match-start', type: 'button', onclick: runMatch, 'aria-describedby': 'ing-count' }, 'Match');
+  const choice = h('div', { class: 'row match-choice' }, modeSel, startBtn);
+  const detailsBtn = h('button', { class: 'link-btn ing-details', type: 'button', 'aria-pressed': 'false',
+    onclick: () => { view.details = !view.details; panel = null; paint(); detailsBtn.focus(); } }, 'Show Details');
   const block = h('div', { class: 'match-block', role: 'group', 'aria-labelledby': 'ing-count' },
-    h('div', { class: 'row wrap match-count-row' }, count, matchLink), checks, choiceRow, h('div', { class: 'row wrap' }, dismissBtn));
-  count.id = 'ing-count';
-  function focusChoice() { if (!choiceRow.hidden) startBtn.focus(); else if (!matchLink.hidden) matchLink.focus(); }
+    h('div', { class: 'row wrap match-count-row' }, count, detailsBtn), choice);
+  count.setAttribute('tabindex', '-1');
 
-  // ---------- Match: one ingredient at a time ----------
-  // The place is kept for the session (ctx.flow.walk), so Scan Barcode leaves for the scanner and comes back to the same walk.
-  let walk = ctx.flow.walk(meal.id);  // { order, i }
-  let walkSearch = false;  // Search Again is open on this step
-  const tried = {};  // rows the walk already searched once in this visit
-  function startWalk() {
-    const order = reviewOrder(meal.items, props);
-    if (!order.length) { say('Every ingredient has a food.'); return; }
-    walk = { order, i: reviewNext(order, meal.items, props, null) };
-    ctx.flow.walk(meal.id, walk);
-    walkSearch = false;
-    paint();
-    paintWalk(true);
-  }
-  function stepWalk() {
-    if (!walk) return;
-    walk.i = reviewNext(walk.order, meal.items, props, walk.i);
-    walkSearch = false;
-    if (walk.i < 0) { finishWalk(); return; }
-    paintWalk(true);
-  }
-  function finishWalk() {
-    if (!walk) return;
-    const order = walk.order;
-    walk = null;
-    ctx.flow.walk(meal.id, null);
-    show(walkBox, null);
-    paint();
-    const matched = order.filter((id) => { const it = itemOf(id); return it && it.food && !it.skipped; }).length;
-    say(walkDoneText(matched, openCount(meal.items, props)));
-    const head = document.getElementById('ing-head');
-    if (head) { if (head.scrollIntoView) head.scrollIntoView({ block: 'start' }); head.focus(); }
-  }
-  async function paintWalk(focus) {
-    if (!walk) return;
-    const item = itemOf(walk.order[walk.i]);
-    if (!item) { stepWalk(); return; }
-    const p = props[item.id];
-    const now = rowState(item, p);
-    if (now !== 'unmatched' && now !== 'suggested') return;  // matched or skipped just now: stepWalk moves on
-    const line = rowLine(item);
-    const head = h('h3', { id: 'walk-title', tabindex: '-1' }, reviewPos(walk.i, walk.order.length));
-    const body = [];
-    const working = busy[item.id];
-    if (working) body.push(h('p', { class: 'sub' }, working === 'claude' ? 'Claude is matching...' : 'Searching...'));
-    else if (p && p.food) body.push(h('p', { class: 'walk-pick' }, h('span', { class: 'match-state ing-chip chip-suggested' }, rowChip('suggested', p)), ' ', suggestionNode(item, p)));
-    else if (p) body.push(h('p', { class: 'sub' }, sentence(p.note || 'No match found')));
-    const b = (label, cls, onclick, act) => h('button', { class: cls, type: 'button', 'data-act': act, disabled: !!working, onclick }, label);
-    const btns = h('div', { class: 'row wrap walk-acts' },
-      p && p.food ? b('Accept', 'btn primary', async () => { if (await accept(item, p)) stepWalk(); }, 'accept') : null,
-      b('Search Again', 'btn', () => { walkSearch = !walkSearch; paintWalk(false); }, 'search'),
-      b('Scan Barcode', 'btn', () => scanRow(item), 'scan'),
-      aiOn ? b('Use Claude', 'btn', async () => { await claudeRow(item); paintWalk(false); }, 'claude') : null);
-    const nav = h('div', { class: 'row wrap walk-nav' },
-      b('Skip', 'btn ghost', stepWalk, 'skip'),
-      b('Finish', 'btn ghost', finishWalk, 'finish'));
-    show(walkBox, h('div', { class: 'sheet review-one walk', role: 'group', 'aria-labelledby': 'walk-title' },
-      head, h('p', { class: 'review-line' }, line.head, line.note ? h('span', { class: 'ing-note' }, ', ' + line.note) : null),
-      body, btns,
-      walkSearch ? searchBox(item, async (f) => { if (await pickFood(item, f)) stepWalk(); }, () => { walkSearch = false; paintWalk(false); }) : null,
-      nav));
-    if (focus) head.focus();
-    if (!p && !working && !tried[item.id]) {  // no pick yet (a row added or skipped earlier): one free search for this row, once
-      tried[item.id] = true;
-      busy[item.id] = 'search';
-      paintWalk(false);
-      try {
-        const r = await api.matchSearch(meal.id, [item.id], ctx.flow.searchSource());
-        keep(r);
-      } catch (e) { fail(e); } finally { delete busy[item.id]; }
-      paintWalk(false);
-    }
-  }
-
-  // ---------- inline search (Change) ----------
-  // A search box filled with the ingredient name that searches at once, up to 5 results, each a single tap. Escape closes.
-  function searchBox(item, onPick, onClose) {
+  // ---------- the row panel ----------
+  // A search box filled with the ingredient name that searches at once, up to 5 results (own foods first, tagged Yours), each a single
+  // tap. Ask Claude is one more row at the foot when Claude is usable. Escape closes.
+  function searchBox(item, acts) {
     const q = h('input', { type: 'search', class: 'ing-q', value: searchStart(item), autocomplete: 'off', enterkeyhint: 'search',
       'aria-label': 'Search foods for ' + rowLine(item).head, maxlength: '200' });
     const results = h('ul', { class: 'ing-results', 'aria-live': 'polite' });
+    const claude = acts.includes('claude') ? h('li', null, h('button', { class: 'ing-result ing-ask', type: 'button', onclick: () => claudeRow(item) },
+      h('span', { class: 'ing-result-name' }, 'Ask Claude about this ingredient'), ' ', sourceBadge('ai', false))) : null;
     let seq = 0;
     async function run() {
       const text = q.value.trim();
-      if (!text) { show(results, h('li', { class: 'sub' }, 'Type a food to search for.')); return; }
+      const tail = () => { if (claude) results.appendChild(claude); };
+      if (!text) { show(results, h('li', { class: 'sub' }, 'Type a food to search for.')); tail(); return; }
       const n = ++seq;
       show(results, h('li', { class: 'sub' }, 'Searching...'));
       let found;
-      try { found = topResults((await api.search(text, true, ctx.flow.searchSource())).results); } catch (e) { if (n === seq) show(results, h('li', { class: 'sub' }, e.message)); return; }
+      try { found = topResults((await api.search(text, true, ctx.flow.searchSource())).results); } catch (e) { if (n === seq) { show(results, h('li', { class: 'sub' }, e.message)); tail(); } return; }
       if (n !== seq) return;
       clear(results);
-      if (!found.length) { results.appendChild(h('li', { class: 'sub' }, sentence('Nothing found. Try other words, or Search Another for scan and manual entry'))); return; }
-      found.forEach((f) => results.appendChild(h('li', null, h('button', { class: 'ing-result', type: 'button', onclick: (e) => { e.currentTarget.disabled = true; onPick(f); } },
-        h('span', { class: 'ing-result-name' }, f.brand ? f.name + ' (' + f.brand + ')' : f.name), ' ', sourceBadge(f.source, true),
+      if (!found.length) results.appendChild(h('li', { class: 'sub' }, sentence('Nothing found. Try other words, or More Options for scan and manual entry')));
+      found.forEach((f) => results.appendChild(h('li', null, h('button', { class: 'ing-result', type: 'button', onclick: (e) => { e.currentTarget.disabled = true; pickFood(item, f); } },
+        h('span', { class: 'ing-result-name' }, f.brand ? f.name + ' (' + f.brand + ')' : f.name), ' ', ownTag(f), sourceBadge(f.source, true),
         h('span', { class: 'sub ing-result-sub' }, fmtNum(f.kcal, 0) + ' kcal per ' + qtyText(f.serving_amount, f.serving_unit) + ' ' + unitWord(f.serving_unit, f.serving_amount))))));
+      tail();
     }
-    q.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') { e.preventDefault(); run(); } else if (e.key === 'Escape') { e.preventDefault(); onClose(); }
-    });
+    q.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); run(); } });
     const box = h('div', { class: 'ing-search', role: 'search' },
-      h('div', { class: 'row ing-search-row' }, q, h('button', { class: 'btn small', type: 'button', onclick: run }, 'Search'),
-        h('button', { class: 'btn small ghost', type: 'button', onclick: onClose }, 'Cancel')),
+      h('div', { class: 'row ing-search-row' }, q, h('button', { class: 'btn small', type: 'button', onclick: run }, 'Search')),
       results);
-    setTimeout(() => { q.focus(); run(); }, 0);
+    box.run = run;
+    box.q = q;
     return box;
   }
 
-  // ---------- Edit Amount and Enter Grams ----------
+  // The amount editor: amount and unit (weights and volumes, grams included). Grams or another weight typed for a line that was not a
+  // weight (or a Check Amount row) are remembered as your weight of one of the line's unit. An empty amount keeps the line as plain text.
   const unitCache = {};
   const unitsOf = (id) => unitCache[id] || (unitCache[id] = api.food(id).then((f) => f.units));
-  function amountEditor(item, grams) {
+  function amountEditor(item) {
     const name = item.food.name;
     const memo = amountMemo();
-    const amt = field('Amount', { inputmode: 'decimal', autocomplete: 'off', value: grams ? '' : memo.set(item.amount, item.unit), 'aria-label': 'Amount of ' + name });
+    const amt = field('Amount', { inputmode: 'decimal', autocomplete: 'off', value: memo.set(item.amount, item.unit), 'aria-label': 'Amount of ' + name });
     const unitBox = h('label', { class: 'field unit-field' }, h('span', null, 'Unit'), h('span', { class: 'sub' }, 'Loading...'));
     const save = h('button', { class: 'btn small primary', type: 'button', disabled: true }, item.check ? 'Confirm Amount' : 'Save Amount');
-    const close = () => { panel = null; paint(item.id, 'menu'); };
     let unitSel = null;
     unitsOf(item.food_id).then((us) => {
-      // weights and volumes only (issue #55); the row's own count, package or label word stays as an extra option
-      const measures = unitChoices(us).filter((u) => isMeasureUnit(u.value));
-      unitSel = unitControl(measures.map((u) => ({ value: u.value, label: u.label + (u.estimated ? ' (estimated)' : '') })), grams ? 'g' : item.unit,
+      const measures = unitChoices(us).filter((u) => isMeasureUnit(u.value));  // weights and volumes only (issue #55)
+      unitSel = unitControl(measures.map((u) => ({ value: u.value, label: u.label + (u.estimated ? ' (estimated)' : '') })), item.unit,
         { 'aria-label': 'Unit of ' + name }, { blank: false });
-      if (grams && !us.some((u) => u.unit === 'g')) unitSel.value = item.unit;
       unitBox.replaceChild(unitSel, unitBox.lastChild);
       save.disabled = false;
     }, fail);
@@ -386,14 +283,33 @@ export function ingredientSection(meal, ctx, opts) {
       const a = memo.value(amt.input.value);
       if (!amt.input.value.trim()) { apply(item, { skipped: true }); return; }  // no amount: it stays a plain text line, counting nothing
       if (a == null || a <= 0) { show(status, message('Check the amount of ' + name + '.', 'error')); amt.input.focus(); return; }
-      const remember = (grams || item.check) && ['g', 'kg', 'oz', 'lb'].indexOf(unitSel.value) >= 0;
+      const remember = WEIGHTS.includes(unitSel.value) && (item.check || !WEIGHTS.includes(item.unit));
       apply(item, { food_id: item.food_id, amount: a, unit: unitSel.value, ...(remember ? { remember: true } : {}) });
     });
-    amt.input.addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.preventDefault(); close(); } else if (e.key === 'Enter') { e.preventDefault(); save.click(); } });
-    return h('div', { class: 'amount-check ing-panel', role: 'group', 'aria-label': (grams ? 'Grams of ' : 'Amount of ') + name },
-      item.check && !grams ? h('p', { class: 'sub' }, sentence('Enter the amount, or leave it empty to keep the line as plain text')) : null,
-      grams ? h('p', { class: 'sub' }, sentence('The grams you type are remembered as your weight for this food')) : null,
-      h('div', { class: 'amount-edit' }, amt, unitBox, save, h('button', { class: 'btn small ghost', type: 'button', onclick: close }, 'Cancel')));
+    amt.input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); save.click(); } });
+    return h('div', { class: 'amount-check', role: 'group', 'aria-label': 'Amount of ' + name },
+      item.check ? h('p', { class: 'sub' }, sentence('Enter the amount, or leave it empty to keep the line as plain text')) : null,
+      h('div', { class: 'amount-edit' }, amt, unitBox, save));
+  }
+
+  function panelNode(item) {
+    const state = rowState(item, props[item.id]);
+    const acts = rowActions(state, { aiOn, canRemove: meal.items.length > 1 }).panel;
+    const close = () => { panel = null; paint(item.id, 'line'); };
+    const b = (key, cls, onclick) => h('button', { class: 'btn small ' + (cls || ''), type: 'button', 'data-act': key, onclick }, ACTION_LABELS[key]);
+    const search = acts.includes('search') ? searchBox(item, acts) : null;
+    const tools = h('div', { class: 'row wrap ing-tools' },
+      acts.includes('scan') ? b('scan', '', () => leave(item, 'scan')) : null,
+      acts.includes('find') ? b('find', '', () => leave(item, 'search')) : null,
+      acts.includes('skip') ? b('skip', 'ghost', () => apply(item, { skipped: true })) : null,
+      acts.includes('unskip') ? b('unskip', '', () => apply(item, { skipped: false }, true)) : null,
+      acts.includes('remove') ? b('remove', 'ghost danger-text', () => removeRow(item)) : null,
+      h('button', { class: 'btn small ghost', type: 'button', 'data-act': 'close', onclick: close }, 'Close'));
+    const box = h('div', { class: 'ing-panel', id: 'ing-panel-' + item.id, role: 'group', 'aria-label': rowLine(item).head },
+      acts.includes('amount') && item.food ? amountEditor(item) : null, search, tools);
+    box.addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.preventDefault(); close(); } });
+    if (search) setTimeout(() => search.run(), 0);
+    return box;
   }
 
   // ---------- painting ----------
@@ -417,9 +333,11 @@ export function ingredientSection(meal, ctx, opts) {
       return h('span', { class: 'ing-state' }, chip, ' ',
         h('span', { class: 'ing-detail' }, h('span', { class: 'ing-food' }, foodText(f, item.amount, item.unit, item.grams, state === 'check' ? null : item.kcal)),
           ' ', sourceBadge(f.source, true), state === 'check' ? null : kcalCue(item),
+          marks[item.id] ? h('span', { class: 'src-est previous-cue' }, ' ' + PREVIOUS_CUE) : null,
           tag ? [' ', tag] : item.estimated && state !== 'check' ? h('span', { class: 'src-est', title: 'From ' + (ESTIMATE_SOURCES[item.estimate_source] || ESTIMATE_SOURCES.guess) }, ' Estimated Conversion') : null),
         state === 'check' ? h('span', { class: 'check-reason' }, checkReasonLine(item.check_reason, (item.src && item.src.unit) || item.unit)) : null);
     }
+    if (state === 'skipped') return h('span', { class: 'ing-state' }, chip);
     const reason = item.src ? weightReasonLine(item.src.weight_reason, item.src.unit) : '';  // a count no typical weight knows (issue #55)
     return h('span', { class: 'ing-state' }, chip, p && !p.food ? h('span', { class: 'sub' }, ' ' + sentence(p.note || 'No match found')) : null,
       item.src && item.src.estimated && !p ? h('span', { class: 'src-est' }, ' Estimated') : null,
@@ -430,60 +348,33 @@ export function ingredientSection(meal, ctx, opts) {
     const state = rowState(item, p);
     const line = rowLine(item);
     const lineId = 'ing-line-' + item.id;
-    const acts = rowActions(state, { aiOn, canRemove: meal.items.length > 1 });
-    const isBusy = !!busy[item.id] || running;
-    const btn = (key, cls, kids, onclick) => h('button', { class: cls, type: 'button', 'data-act': key, 'aria-label': ACTION_LABELS[key], 'aria-describedby': lineId,
-      disabled: isBusy, 'aria-busy': busy[item.id] && (key === 'match' || key === 'claude') ? 'true' : null, onclick }, kids);
-    const side = h('div', { class: 'ing-btns' });
-    const below = h('div', { class: 'row wrap ing-acts' });
-    if (edit) {
-      for (const k of acts.primary) {
-        if (k === 'match') side.appendChild(btn('match', 'ing-plus', h('span', { 'aria-hidden': 'true' }, '+'), () => searchRow(item)));
-        else if (k === 'claude') side.appendChild(btn('claude', 'ing-claude', sparkle(), () => claudeRow(item)));
-        else if (k === 'accept') below.appendChild(h('button', { class: 'btn small primary', type: 'button', 'data-act': 'accept', disabled: isBusy, 'aria-describedby': lineId, onclick: () => accept(item, p) }, 'Accept'));
-        else if (k === 'amount') below.appendChild(h('button', { class: 'btn small', type: 'button', 'data-act': 'amount', disabled: isBusy, 'aria-describedby': lineId, onclick: () => openPanel(item, 'amount') }, 'Edit Amount'));
-      }
-      const li = h('li');
-      side.appendChild(menuButton(li, acts.menu.map((k) => ({ key: k, label: ACTION_LABELS[k], danger: k === 'remove' })), 'More Actions for ' + line.head,
-        (k) => menuAct(item, k), { btnClass: 'ing-menu-btn', wrapClass: 'card-menu-wrap ing-menu' }));
-      return fillRow(li, item, state, p, line, lineId, side, below);
+    const folded = isCollapsed(state, view.details) && panel !== item.id && !busy[item.id];
+    const open = panel === item.id;
+    const li = h('li', { class: 'ing-row state-' + state + (folded ? ' folded' : ''), id: 'ing-' + item.id, tabindex: '-1' });
+    const text = [h('span', { class: 'ing-line', id: lineId }, line.head, line.note ? h('span', { class: 'ing-note' }, ', ' + line.note) : null)];
+    if (folded) {
+      const m = collapsedMarks(item, state, marks[item.id]);
+      if (m.length) text.push(h('span', { class: 'ing-marks' }, ' ' + m.join(' · ')));
     }
-    return fillRow(h('li'), item, state, p, line, lineId, null, below);
-  }
-  function fillRow(li, item, state, p, line, lineId, side, below) {
-    li.className = 'ing-row state-' + state;
-    li.id = 'ing-' + item.id;
-    li.setAttribute('tabindex', '-1');
-    const kids = [h('div', { class: 'ing-main' },
-      h('div', { class: 'ing-text' },
-        h('span', { class: 'ing-line', id: lineId }, line.head, line.note ? h('span', { class: 'ing-note' }, ', ' + line.note) : null),
-        statusNode(item, state, p)),
-      side),
-    below.childNodes.length ? below : null,
-    panel && panel.id === item.id ? panelNode(item) : null];
-    kids.forEach((k) => { if (k) li.appendChild(k); });  // append() would write null as text
+    const lineBtn = edit
+      ? h('button', { class: 'ing-open', type: 'button', 'aria-expanded': open ? 'true' : 'false', 'aria-controls': 'ing-panel-' + item.id,
+        disabled: running || !!busy[item.id], onclick: () => togglePanel(item) }, text)
+      : h('span', { class: 'ing-open' }, text);
+    const btns = h('div', { class: 'ing-btns' });
+    if (edit && !open) {
+      for (const k of rowActions(state, { aiOn }).row) {
+        const on = k === 'accept' ? () => accept(item, p) : () => togglePanel(item);
+        btns.appendChild(h('button', { class: 'btn small' + (k === 'accept' ? ' primary' : ''), type: 'button', 'data-act': k, 'aria-describedby': lineId,
+          disabled: running || !!busy[item.id], onclick: on }, ACTION_LABELS[k]));
+      }
+    }
+    li.appendChild(h('div', { class: 'ing-main' }, h('div', { class: 'ing-text' }, lineBtn, folded ? null : statusNode(item, state, p)), btns.childNodes.length ? btns : null));
+    if (open) li.appendChild(panelNode(item));
     return li;
   }
-  function panelNode(item) {
-    if (panel.kind === 'search') return h('div', { class: 'ing-panel' }, searchBox(item, (f) => pickFood(item, f), () => { panel = null; paint(item.id, 'menu'); }));
-    if (!item.food) { panel = null; return null; }
-    return amountEditor(item, panel.kind === 'grams');
-  }
-  function openPanel(item, kind) {
-    panel = panel && panel.id === item.id && panel.kind === kind ? null : { id: item.id, kind };
-    paint(item.id);
-    if (panel && kind !== 'search') { const el = document.querySelector('#ing-' + item.id + ' .ing-panel input'); if (el) el.focus(); }
-  }
-  function menuAct(item, key) {
-    if (key === 'claude') claudeRow(item);
-    else if (key === 'change' || key === 'search') openPanel(item, 'search');
-    else if (key === 'scan') scanRow(item);
-    else if (key === 'find') { delete props[item.id]; ctx.flow.find(meal, item, 'search'); }
-    else if (key === 'amount') openPanel(item, 'amount');
-    else if (key === 'grams') openPanel(item, 'grams');
-    else if (key === 'skip') apply(item, { skipped: true }, 'menu');
-    else if (key === 'unskip') apply(item, { skipped: false }, 'menu');
-    else if (key === 'remove') removeRow(item);
+  function togglePanel(item) {
+    panel = panel === item.id ? null : item.id;
+    paint(item.id, panel ? 'panel' : 'line');
   }
 
   // Focus after a repaint: the same row's next useful control, so keyboard users never lose their place.
@@ -491,8 +382,12 @@ export function ingredientSection(meal, ctx, opts) {
     const li = document.getElementById('ing-' + id);
     if (!li) return;
     const pick = (sel) => li.querySelector(sel);
-    const el = (key === 'accept' && pick('[data-act=accept]')) || (key === 'menu' && pick('.ing-menu-btn'))
-      || (key === 'busy' && pick('[data-act=match]')) || pick('[data-act=accept]') || pick('[data-act=match]') || pick('[data-act=amount]') || pick('.ing-menu-btn') || li;
+    let el = null;
+    if (key === 'panel') {
+      const pn = pick('.ing-panel');
+      el = pn && (pn.querySelector('.amount-edit input') || pn.querySelector('.ing-q'));
+    }
+    el = el || (key === 'line' && pick('.ing-open')) || pick('[data-act=accept]') || pick('[data-act=open]') || pick('[data-act=amount]') || pick('.ing-open') || li;
     if (el && !el.disabled) el.focus({ preventScroll: false }); else li.focus();
   }
   function paintRow(id, focusKey) {
@@ -506,14 +401,12 @@ export function ingredientSection(meal, ctx, opts) {
   function paintHead() {
     count.textContent = matchedLine(meal, props);
     show(checks, checkBlock(meal));
-    const b = matchBlock(meal, props, { edit, expanded });
-    choiceRow.hidden = !b.choice || !!walk;
-    dismissBtn.parentNode.hidden = !b.dismiss || !!walk;
-    matchLink.hidden = !b.link || !!walk;
-    segBtns.forEach((x) => { x.setAttribute('aria-pressed', x.dataset.mode === matchMode(mode, aiOn) ? 'true' : 'false'); x.disabled = !!running; });
-    startBtn.disabled = !!running;
-    list.hidden = !!walk;  // Match shows one ingredient at a time; Finish brings the list back
-    addRow0.hidden = !!walk || !edit;
+    choice.hidden = !matchBlockShows(meal, props, edit);
+    if (modeSel) modeSel.disabled = running;
+    startBtn.disabled = running;
+    detailsBtn.hidden = !view.details && !collapsibleCount(meal.items, props);
+    detailsBtn.textContent = view.details ? 'Hide Details' : 'Show Details';
+    detailsBtn.setAttribute('aria-pressed', view.details ? 'true' : 'false');
   }
   function paintRows() {
     const had = list.contains(document.activeElement) ? document.activeElement.closest('.ing-row') : null;
@@ -521,7 +414,6 @@ export function ingredientSection(meal, ctx, opts) {
     meal.items.forEach((it) => list.appendChild(rowNode(it)));
     paintHead();
     if (had && !list.contains(document.activeElement)) focusRow(Number(had.id.slice(4)));
-    if (walk) paintWalk(false);
   }
   function paint(focusId, focusKey) {
     paintRows();
@@ -529,44 +421,41 @@ export function ingredientSection(meal, ctx, opts) {
   }
 
   // ---------- Add Ingredient ----------
+  // One field: Enter or Add saves the line. Once the recipe has a matched row, the new row is searched at once and a confident pick
+  // is accepted (audit P8); a recipe nobody matched yet just gets the line.
   const addBox = h('div', { class: 'match-add' });
-  async function addRow(text, search) {
+  async function addRow(text) {
     const row = parseIngredientLine(text);
     if (!row) { show(status, message('Type the ingredient first.', 'error')); return; }
     try {
       const { added, ...m } = await api.addMealItem(meal.id, { src: { text: row.text.slice(0, 300), amount: row.amount, unit: row.unit, name: row.name.slice(0, 200), note: row.note } });
       setMeal(m);
       show(addBox, null);
+      addRow0.hidden = false;
       paint(added);
       const item = itemOf(added);
-      if (search && item) searchRow(item);
-      else say('Added ' + row.text + '. Tap + to match it.');
+      if (item && meal.items.some((it) => it.food)) searchRow(item);
+      else say('Added ' + row.text + '. Tap the line to find a food.');
     } catch (e) { fail(e); }
   }
   function addForm() {
-    const line = field('Ingredient line', { autocomplete: 'off', maxlength: '300', placeholder: 'e.g. 1 tbsp olive oil' });
-    show(addBox, h('form', { class: 'sheet', onsubmit: (e) => { e.preventDefault(); addRow(line.input.value, false); } },
+    const line = field('Ingredient line', { autocomplete: 'off', maxlength: '300', placeholder: 'e.g. 1 tbsp olive oil', enterkeyhint: 'done' });
+    const cancel = () => { show(addBox, null); addRow0.hidden = false; addBtn.focus(); };
+    line.input.addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.preventDefault(); cancel(); } });
+    addRow0.hidden = true;
+    show(addBox, h('form', { class: 'sheet', onsubmit: (e) => { e.preventDefault(); addRow(line.input.value); } },
       line,
       h('div', { class: 'row wrap' }, h('button', { class: 'btn primary', type: 'submit' }, 'Add'),
-        h('button', { class: 'btn', type: 'button', onclick: () => addRow(line.input.value, true) }, 'Add and Search'),
-        h('button', { class: 'btn ghost', type: 'button', onclick: () => { show(addBox, null); addBtn.focus(); } }, 'Cancel'))));
+        h('button', { class: 'btn ghost', type: 'button', onclick: cancel }, 'Cancel'))));
     line.input.focus();
   }
   const addBtn = h('button', { class: 'btn', type: 'button', onclick: addForm }, 'Add Ingredient');
   const addRow0 = h('div', { class: 'row wrap' }, addBtn);
 
-  // Back from Scan Barcode during Match: the same walk goes on at the same row, or the next one when that row was matched.
-  if (walk) {
-    if (!edit) { walk = null; ctx.flow.walk(meal.id, null); } else {
-      walk.i = reviewNext(walk.order, meal.items, props, walk.i - 1);
-      if (walk.i < 0) { walk = null; ctx.flow.walk(meal.id, null); }
-    }
-  }
   paintRows();
   const el = h('div', { class: 'ing-section' },
-    h('h2', { id: 'ing-head', tabindex: '-1' }, 'Ingredients'), block,
-    status, limitNote, walkBox, list,
+    h('h2', { id: 'ing-head', tabindex: '-1' }, 'Ingredients'), block, checks,
+    status, limitNote, list,
     edit ? addRow0 : null, addBox);
-  if (walk) setTimeout(() => paintWalk(true), 0);
-  return { el, focus: (id) => (walk ? paintWalk(true) : focusRow(id)) };
+  return { el, focus: (id) => focusRow(id) };
 }

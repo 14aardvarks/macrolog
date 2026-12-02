@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { recipeSummary, ingredientCount, cardChips, cardLabel, placeholderTone, cardGridClass, cardMenuItems, menuLabel, menuMove,
+import { recipeSummary, ingredientCount, cardChips, cardLabel, placeholderTone, cardGridClass, cardMenuItems, menuLabel, menuMove, loggedText,
   photoLinkCheck, linkPhotoSrc, recipePhotoSrc, photoMenuItems, photoButtonLabel, photoPromptText, PHOTO_LINK_MAX }
   from '../../app/static/js/recipecards.js';
 
@@ -47,15 +47,23 @@ test('grid class is compact when photos are off', () => {
   assert.equal(cardGridClass(false), 'card-grid compact');
 });
 
-test('menu items follow edit rights and the photo switch', () => {
+test('menu items follow edit rights: Log with its portion, one Photo item (phase 4)', () => {
   const keys = (m, on) => cardMenuItems(m, on).map((i) => i.key);
-  assert.deepEqual(keys(base, true), ['log', 'cooking', 'photo-upload', 'photo-take', 'photo-link', 'duplicate', 'delete']);
-  assert.deepEqual(keys(base, false), ['log', 'cooking', 'photo-link', 'duplicate', 'delete']);  // a link needs no Allow Photos
+  assert.deepEqual(keys(base, true), ['log', 'cooking', 'photo', 'duplicate', 'delete']);
+  assert.deepEqual(keys(base, false), ['log', 'cooking', 'photo', 'duplicate', 'delete']);  // a link needs no Allow Photos
   assert.deepEqual(keys({ ...base, can_edit: false }, true), ['log', 'cooking', 'duplicate']);
-  assert.deepEqual(keys({ ...base, photo: 'abcdefghijklmnop.jpg' }, true), ['log', 'cooking', 'photo-upload', 'photo-take', 'photo-link', 'photo-remove', 'duplicate', 'delete']);
-  assert.deepEqual(keys({ ...base, photo_url: 'https://a.com/x.jpg' }, false), ['log', 'cooking', 'photo-link', 'photo-remove', 'duplicate', 'delete']);
-  assert.deepEqual(keys({ ...base, photo: 'abcdefghijklmnop.jpg' }, false), ['log', 'cooking', 'photo-link', 'duplicate', 'delete']);  // a stored upload is not removable while photos are off
+  assert.equal(cardMenuItems(base, true)[0].label, 'Log 1 Serving');
+  const half = { ...base, servings: 4, portions: [{ unit: 'serving', whole: 4 }, { unit: 'g', whole: 800 }] };
+  assert.equal(cardMenuItems({ ...half, log_start: { amount: 0.5, unit: 'serving' } }, true)[0].label, 'Log 1/2 Serving');
+  assert.equal(cardMenuItems({ ...half, log_start: { amount: 250, unit: 'g' } }, true)[0].label, 'Log 250 g');
+  assert.equal(cardMenuItems({ ...half, log_start: { amount: 2, unit: 'cup' } }, true)[0].label, 'Log 1 Serving');  // a unit the recipe lost
   assert.equal(menuLabel(base), 'More Actions for Pancakes');
+});
+
+test('the one tap log toast names the portion, the recipe and the meal', () => {
+  assert.equal(loggedText('Pancakes', 1, 'serving', 'lunch'), 'Logged 1 serving of Pancakes to Lunch');
+  assert.equal(loggedText('Pancakes', 250, 'g', null), 'Logged 250 g of Pancakes');
+  assert.ok(!loggedText('Pancakes', 2, 'serving', 'dinner').includes(':'));
 });
 
 test('photo menu labels', () => {

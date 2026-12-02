@@ -562,25 +562,30 @@ def previous_for(prev: dict, it) -> Optional[dict]:
     return prev.get(k) if k else None
 
 
-def local_candidates(query: str, per: int = CANDIDATES_PER_SOURCE, source: str = "all") -> list[dict]:
+def local_candidates(query: str, per: int = CANDIDATES_PER_SOURCE, source: str = "all", user_id: Optional[int] = None) -> list[dict]:
+    """Foods on this server for one ingredient, shortest name first. With user_id the user's own foods come first (issue #58):
+    foods they made, then foods they logged."""
     if not query.split():
         return []
     where, params = core.like_filter(query)
     if source != "all":
         where, params = f"{where} AND f.source=?", [*params, source]
+    order = "length(f.name), f.name"
+    if user_id is not None:
+        order = ("CASE WHEN f.created_by=? THEN 0 WHEN f.id IN (SELECT food_id FROM last_used WHERE user_id=?) THEN 1 ELSE 2 END, " + order)
     with db.conn() as c:
-        rows = c.execute(f"SELECT f.* FROM foods f WHERE {where} ORDER BY length(f.name), f.name LIMIT ?",
-                         [*params, per]).fetchall()
+        rows = c.execute(f"SELECT f.* FROM foods f WHERE {where} ORDER BY {order} LIMIT ?",
+                         [*params, *([user_id, user_id] if user_id is not None else []), per]).fetchall()
     return [core.food_dict(r) for r in rows]
 
 
 async def find_candidates(query: str, gate: asyncio.Semaphore, per: int = CANDIDATES_PER_SOURCE, source: str = "all",
-                          limit: int = MAX_CANDIDATES, usda: Optional[dict] = None) -> list[dict]:
+                          limit: int = MAX_CANDIDATES, usda: Optional[dict] = None, user_id: Optional[int] = None) -> list[dict]:
     """Up to `limit` foods for one ingredient: local first, then USDA and Open Food Facts (source off or fdc keeps only that
     one). Remote ones are normalized but not saved (only an accepted one is). Search trouble just means fewer candidates.
     usda is the shared rate limit state of one run: after a USDA 429 ("limited") later lookups skip USDA, and a row that
     skipped it is listed in "skipped" (both keys must be present)."""
-    found = local_candidates(query, per, source)
+    found = local_candidates(query, per, source, user_id)
     if query.split():
         mine: dict = {}
         async with gate:
@@ -895,7 +900,7 @@ async def match(meal_id: int, user: CurrentUser, body: Any = Body(None)):
     items = [found[i] for i in ids]
     source, key = _key(user["id"])
     gate = asyncio.Semaphore(SEARCH_CONCURRENCY)
-    cands = await asyncio.gather(*(find_candidates(item_query(it), gate) for it in items))
+    cands = await asyncio.gather(*(find_candidates(item_query(it), gate, user_id=user["id"]) for it in items))
     prev = previous_matches(user["id"], [it["src_name"] or it["src_text"] for it in items], meal_id)  # hints, at most one per row
     before = [previous_for(prev, it) for it in items]
     cands = [cs if b is None else ([b] + [f for f in cs if f.get("id") != b["id"]])[:MAX_CANDIDATES] for cs, b in zip(cands, before)]
@@ -941,7 +946,9 @@ def name_score(query: str, name: str):
 def pick_best(query: str, found: list[tuple[dict, bool]]):
     """The best food for an ingredient from [(food, is_own)] in source order, or None. Order of preference: closer name match
     first (same words, then all of them, then half), then the user's own foods, then the higher overlap score, then the shorter
-    name (before any comma), then the earlier one (the user's lists, foods on this server, USDA, Open Food Facts)."""
+    name (before any comma), then the earlier one (the user's lists, foods on this server, USDA, Open Food Facts).
+    Issue #58 kept this order: an own food wins among names that match equally well, but a database food with the same name still
+    beats an own food that only contains the word (Peanut Butter never matches butter)."""
     best, best_key = None, None
     for i, (food, own) in enumerate(found):
         sc = name_score(query, food.get("name") or "")

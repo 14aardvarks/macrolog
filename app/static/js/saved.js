@@ -1,6 +1,6 @@
 // My Foods (was Saved, v92): favorites with meal tags and the foods I made, with edit and delete. Recipes live on the Recipes tab.
 import { api } from './api.js';
-import { h, clear, field, message, show, sourceBadge, kcalCue } from './dom.js';
+import { h, clear, message, show, sourceBadge, kcalCue } from './dom.js';
 import { refreshAllControl } from './refresh.js';
 import { backText, deletedFoodText, removedFromListsText } from './trash.js';
 import { showUndo } from './undo.js';
@@ -62,17 +62,6 @@ export async function deleteRecipe(rec, onRestored) {
   await api.deleteMeal(rec.id);
   showUndo(rec, onRestored);
   return true;
-}
-
-// The Rename form of a recipe, shown in `body`. again() runs after a save; fail(error) shows a problem.
-export function renameRecipe(rec, body, again, fail) {
-  const name = field('Recipe name', { value: rec.name, autocomplete: 'off' });
-  show(body, h('form', { class: 'row', onsubmit: async (e) => {
-    e.preventDefault();
-    if (!name.input.value.trim()) return;
-    try { await api.patchMeal(rec.id, { name: name.input.value.trim() }); await again(); } catch (err) { fail(err); }
-  } }, name, h('button', { class: 'btn primary', type: 'submit' }, 'Save'), h('button', { class: 'btn ghost', type: 'button', onclick: () => show(body, null) }, 'Cancel')));
-  name.input.focus();
 }
 
 // A food I made: the row opens Edit Food; the three dot menu has Delete (v92, was Edit and Delete buttons).

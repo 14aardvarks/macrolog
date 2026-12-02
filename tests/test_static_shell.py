@@ -45,7 +45,7 @@ def test_service_worker_waits_for_the_update_banner():
     install = re.search(r"addEventListener\('install'.*?\n\}\);", sw, re.S).group(0)
     assert "skipWaiting" not in install
     assert "SKIP_WAITING" in sw and "self.skipWaiting()" in sw
-    assert "macrolog-shell-v104" in sw and "'/js/update.js'" in sw
+    assert "macrolog-shell-v105" in sw and "'/js/update.js'" in sw
     assert (STATIC / "js" / "update.js").is_file()
 
 
@@ -94,7 +94,7 @@ def test_photo_modules_are_in_the_shell_and_photos_are_never_cached():
 def test_recipe_cards_module_is_in_the_shell():
     sw = (STATIC / "sw.js").read_text()
     assert "'/js/recipecards.js'" in sw and (STATIC / "js" / "recipecards.js").is_file()
-    assert "macrolog-shell-v104" in sw
+    assert "macrolog-shell-v105" in sw
 
 
 def test_recipe_first_modules_are_in_the_shell_and_the_old_match_screen_is_gone():
@@ -106,3 +106,15 @@ def test_recipe_first_modules_are_in_the_shell_and_the_old_match_screen_is_gone(
     app = (STATIC / "js" / "app.js").read_text()
     assert "go('recipeview', { mealId: meal.id, saved: true })" in app  # Save Recipe lands on the recipe screen
     assert "match: (root, p) =>" in app  # an old history entry still opens the recipe
+
+
+def test_phase4_recipe_rows_have_one_panel_and_keep_their_match():
+    rows = (STATIC / "js" / "ingrows.js").read_text()
+    assert "menuButton" not in rows and "walk" not in rows.lower() and "Continue Without Matching" not in rows
+    assert "delete props[item.id]" not in rows  # issue #60: Scan Barcode and More Options keep the suggestion
+    assert "'Show Details'" in rows and "'Match'" in rows
+    flow = (STATIC / "js" / "recipeflow.js").read_text()
+    assert "role: 'tab'" not in flow and "'Start From Foods'" in flow and "sendPhotos();  // reading starts" in flow
+    view = (STATIC / "js" / "recipes.js").read_text()
+    assert "'Save Serving Size'" not in view + (STATIC / "js" / "servingsize.js").read_text()
+    assert "api.deleteGroup(g.group_id)" in view  # a one tap log is undone from the toast

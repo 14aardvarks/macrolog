@@ -182,17 +182,12 @@ export function urlCheck(text) {
 // URL import shows only when Claude is usable for this user, recipe import is allowed and the URL switch is on.
 export const urlImportOn = (st) => !!(st && st.enabled && st.features && st.features.recipe !== false && st.features.recipe_url === true);
 
-// The source tabs of Import Recipe: Web Address first when it is available, else Paste Text and Photos.
-export function importKinds(urlOn) {
-  const base = [['text', 'Paste Text'], ['photos', 'Photos']];
-  return urlOn ? [['url', 'Web Address'], ...base] : base;
-}
-// The tab to show: the one the person picked this visit (input.picked), else the first tab; Web Address falls back to Paste Text
-// when it is not available.
-export function startKind(input, urlOn) {
-  const k = input && input.kind;
-  if (input && input.picked && k && (k !== 'url' || urlOn)) return k;
-  return importKinds(urlOn)[0][0];
+// What the one box of Add Recipe holds (phase 4): 'url' for a single web address (http or https, nothing else in the box), 'empty', or
+// 'text' for anything else, so pasted text that merely starts with a link is read as text.
+export function inputKind(text) {
+  const v = String(text == null ? '' : text).trim();
+  if (!v) return 'empty';
+  return /^https?:\/\/\S+$/i.test(v) ? 'url' : 'text';
 }
 
 // The source of a saved recipe as a link: { href, text } for http and https only (text is the site name), else null.
@@ -389,9 +384,9 @@ export const proposalHead = (p) => (p && p.method === 'search' ? (p.food ? 'Sugg
 // ---------- Match and Match With Claude on the recipe screen (issue #56) ----------
 
 export const AUTO_MATCH_LOADING = 'Finding Matches...';
-export const AUTO_MATCH_FAILED = sentence('Suggestions could not be found just now. Start Match again to try once more');
+export const AUTO_MATCH_FAILED = sentence('Suggestions could not be found just now. Tap Match again to try once more');
 export const RATE_LIMIT_NOTE = sentence('USDA lookup limit reached. Rows below were not searched');
-export const AUTO_CLAUDE_FAILED = sentence('Claude could not match the rest just now. Match With Claude tries again');
+export const AUTO_CLAUDE_FAILED = sentence('Claude could not match the rest just now. Tap Match to try again');
 
 // Claude's answers to keep: a row Claude found no food for keeps the Search proposal it already has.
 export const claudeKeep = (answers, proposals) =>

@@ -1,10 +1,11 @@
-// Serving Size on the recipe screen: how many servings a recipe makes and its Cooked Weight (issue #77). Cooked Weight is
-// always filled: the automatic estimate (tagged Estimated) until the user types a number or weighs the pot (tagged You Set It).
-// A blank box or Reset clears the user's number (meals.yield_amount) and the estimate is back; it follows ingredient changes.
+// Cooked Weight on the recipe screen (issue #77), opened from its More menu. Servings moved to the header line in phase 4, and the
+// weight saves on change like every other recipe setting (no Save button). Cooked Weight is always filled: the automatic estimate
+// (tagged Estimated) until the user types a number or weighs the pot (tagged You Set It). A blank box or Reset clears the user's
+// number (meals.yield_amount) and the estimate is back; it follows ingredient changes.
 import { api } from './api.js';
 import { toast } from './toast.js';
 import { h, field, message, show } from './dom.js';
-import { fmtAmount, qtyText, amountMemo } from './util.js';
+import { fmtAmount, qtyText } from './util.js';
 import { yieldText, cookedOf, cookedTag, cookedYield, weighResult } from './recipeimport.js';
 
 let seq = 0;
@@ -19,15 +20,12 @@ export function servingSizeEditor(meal, opts) {
   const o = opts || {};
   const id = 'cooked-' + (++seq);
   const status = o.status || h('div', { 'aria-live': 'polite' });
-  const servingsMemo = amountMemo();
-  const servings = field('Servings it makes', { value: servingsMemo.keep(meal.servings, fmtAmount(meal.servings)), inputmode: 'decimal', autocomplete: 'off' });
   let shown = boxText(cookedOf(meal));
   const box = h('input', { type: 'text', id, inputmode: 'decimal', autocomplete: 'off', value: shown, placeholder: 'Match an ingredient first',
     'aria-describedby': id + '-tag ' + id + '-help' });
   const tag = h('span', { class: 'cooked-tag', id: id + '-tag' });
   const reset = h('button', { class: 'link-btn', type: 'button', 'aria-label': 'Reset cooked weight to the estimate' }, 'Reset');
   const volume = h('p', { class: 'sub' });
-  const save = h('button', { class: 'btn primary', type: 'button' }, 'Save Serving Size');
   const weighBtn = h('button', { class: 'link-btn', type: 'button', 'aria-expanded': 'false', 'aria-controls': id + '-weigh' }, 'Weigh It');
   const full = field('Full pot (g)', { inputmode: 'decimal', autocomplete: 'off' });
   const empty = field('Empty pot (g)', { inputmode: 'decimal', autocomplete: 'off' });
@@ -53,7 +51,6 @@ export function servingSizeEditor(meal, opts) {
     volume.hidden = !vol;
   }
   async function send(body, done) {
-    save.disabled = true;
     try {
       current = await api.patchMeal(current.id, body);
       box.value = '';  // the saved number (or the estimate after a reset) fills the box again
@@ -62,18 +59,16 @@ export function servingSizeEditor(meal, opts) {
       toast(done);
       if (o.onSaved) o.onSaved(current);
       return true;
-    } catch (e) { show(status, message(e.message, 'error')); return false; } finally { save.disabled = false; }
+    } catch (e) { show(status, message(e.message, 'error')); return false; }
   }
-  save.addEventListener('click', () => {
-    const s = servingsMemo.read(servings.input.value);
-    const n = typeof s === 'number' ? s : Number(String(s).trim());
-    if (!(n > 0) || n > 1000) { show(status, message('Servings must be a number above zero.', 'error')); return; }
+  // Saved when the box is left or Enter is pressed. A blank box only clears the user's own number.
+  box.addEventListener('change', () => {
     const y = cookedYield(box.value, shown);
     if (y.error) { show(status, message(y.error, 'error')); return; }
-    const body = { servings: n };
-    if (!y.same && (y.yield || cookedOf(current).set)) body.yield = y.yield;  // a blank box only clears the user's own number
-    send(body, 'Serving size saved.');
+    if (y.same || (!y.yield && !cookedOf(current).set)) { show(status, null); return; }
+    send({ yield: y.yield }, y.yield ? 'Cooked weight saved.' : 'Cooked weight is the estimate again.');
   });
+  box.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); box.blur(); } });
   reset.addEventListener('click', () => send({ yield: null }, 'Cooked weight is the estimate again.'));
   weighBtn.addEventListener('click', async () => {
     const open = weigh.hidden;
@@ -103,14 +98,12 @@ export function servingSizeEditor(meal, opts) {
   });
   update(meal);
   const el = h('div', { class: 'serving-size' },
-    servings,
     h('div', { class: 'field' }, h('label', { for: id }, 'Cooked Weight'),
       h('div', { class: 'row cooked-row' }, box, h('span', { class: 'unit' }, 'g'), tag, reset)),
     h('p', { class: 'sub', id: id + '-help' }, 'What the whole recipe weighs once cooked, so you can log it in grams. Type your own or weigh it, both optional.'),
     volume,
     h('div', { class: 'row wrap' }, weighBtn),
     weigh,
-    o.status ? null : status,
-    save);
+    o.status ? null : status);
   return { el, update };
 }

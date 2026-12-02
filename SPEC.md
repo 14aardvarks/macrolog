@@ -1643,3 +1643,59 @@ GET    /api/photos/{name}  -> image/jpeg, Cache-Control "private, max-age=315360
   weighResult; servingSizeBody is gone.
 - Tests: tests/test_cooked_weight.py, tests/ui/cookedweight.test.mjs, updated yield, settings and import schema tests. Shell cache
   macrolog-shell-v104.
+
+## Recipes Simplified (v105, simplification phase 4, recipes audit P1, P2, P4 to P14, issues #58, #59, #60)
+- Supersedes the row, block and walk parts of Recipe First (v77), Match Ingredients Prompt (v78) and Match and Match With Claude
+  (v83), the Recipes tab layout of Recipe Cards (v76) and Shell Quick Wins (v89), the import tabs of the URL import, and the Serving
+  Size screen part of Cooked Weight (v104). Server routes are unchanged except search ranking. Matching stays opt in: nothing runs on
+  Save Recipe (audit P3 was not built). P13 (delete with Undo, no confirm) was already in place since v86. P15 (skip the review on
+  clean reads) is left for later.
+- Issue #60 (P1): Scan Barcode and More Options on a row no longer drop its suggestion before leaving (ingrows.js has no early
+  `delete props`). A match or suggestion is only replaced when another food is picked (apply, pickFood, accept, app.js autoMatch and
+  finishAdjust).
+- Issue #58 (P2): GET /api/foods/search orders local foods as favorites, then foods the user made (created_by), then foods in their
+  last_used (most recent first), then foods in one of their recipes, then the rest by name length (still 20 local rows). Every result
+  carries `own` (favorites and the first three groups true, remote rows false); the app shows a Yours tag (dom.js `ownTag`) on Add and
+  in a row's search. recipe_ai.local_candidates (Claude's candidate list) takes user_id and puts foods the user made, then logged,
+  first. recipe_ai.pick_best keeps its order (an own food wins among equal name classes; a database food with the same name still
+  beats an own food that only contains the word, so Peanut Butter never matches butter).
+- Match block: one line while a row is open, the count (`matchedLine`) with Show Details at its right, then a select Search Only or
+  With Claude (only when Claude is usable for this user; the choice is kept while the page lives, default Search Only) and Match.
+  No Start, no Continue Without Matching, no Match link (meals.match_prompt_dismissed stays stored and is ignored). Both ways search
+  every open row, With Claude then asks Claude as Match With Claude did, and both accept every confident pick in one PATCH (the
+  plain path used to ask Accept for each). One note follows, rowmatch.js `matchDoneText`: "Matched 6 of 8. 1 needs a look. 1 has no
+  match." The one at a time walk (P7) is gone, with reviewOrder, reviewNext, reviewPos, walkDoneText, claudeDoneText, app.js flow.walk.
+- Rows (issue #59, P4, P6): rowmatch.js `isCollapsed(state, details)`: accepted and skipped rows are one plain line unless Show
+  Details is on; `collapsedMarks` adds Skipped, Estimated or From Previous Recipe after it (the last for rows accepted this session
+  from a previous recipe's pick, app.js flow.marks). Unmatched, suggested and Check Amount rows keep their chip and details, in list
+  order. The line is a button that opens the row's one panel; no three dot menus on rows. `rowActions(state)` gives { row, panel }:
+  unmatched row Find, suggested Accept, check Edit Amount; the panel holds the amount editor (rows with a food; Enter Grams merged
+  into it, the unit list includes g and a weight typed for a line that was not a weight, or a Check Amount row, is remembered), the
+  inline search (Change, filled and run at once, up to 5 results, Ask Claude as the last result when Claude is usable), Scan
+  Barcode, More Options, Skip or Unskip, Remove and Close. Escape closes it. Suggestion chips read Suggested whoever found them.
+- Add Ingredient (P8): one field with Add (Enter) and Cancel. Once the recipe has a matched row, the new row gets the free search and
+  a confident pick is accepted at once; otherwise it is just added.
+- Import (P9): renderImport has one box (`#import-box`) for a web address or text, Read, Photos (reading starts as soon as photos are
+  picked), a Read Without Claude link, Add a Note for Claude folded, and Start From Foods at the foot (ctx.newRecipe(true) replaces
+  the screen, so saving goes back to the Recipes tab). recipeimport.js `inputKind(text)`: 'url' for a lone http or https address,
+  'empty', else 'text'. Without usable Claude or at the cap, Read splits lines locally with a review warning. importKinds and
+  startKind are gone. The screen is titled Add Recipe.
+- Review (P14): each line keeps its amount box and unit select; the name and note show as text, and tapping them opens Name, Note,
+  Done and Remove for that line (one at a time). Servings is labelled Servings.
+- Recipe screen (P10, P11): Back and a More menu (Share With Other Users with a check mark while shared, Meal Tags, Cooked Weight,
+  Duplicate, Delete Recipe; owners and admins only) in the top bar; the photo; the name as a button that renames in place (Enter or
+  leaving saves, Escape cancels); "[4] servings, 2 cup in all · Breakfast" with the servings box saved on change (PATCH servings);
+  "Each serving ..." line; Amount and Of the recipe; a row with Meal, Log and Cooking; the ingredients; Steps. Meal Tags and Cooked
+  Weight open inline under the header with Done. servingsize.js has no Servings field and no Save Serving Size: the Cooked Weight box
+  saves on change. Log on the screen goes to Today and shows "Logged 1 serving of Pancakes to Lunch" with Undo (DELETE
+  /api/entry-groups/{id}), unless the server asks for a photo. The saved note after an import is gone. Cooking still starts at the
+  recipe's own servings.
+- Recipes tab (P12): Add Recipe (the import screen), search, then selects for Meal (only the tags in use) and Sort, and an owner
+  select only once something is shared. The intro sentence is gone. Card menu (recipecards.js `cardMenuItems`): Log with its portion
+  (Log 1 Serving, Log 250 g, from log_start), Cooking, Photo (photo.js `photoChooser`, a small dialog with Upload Photo, Take Photo,
+  Paste Image Link and Remove Photo), Duplicate, Delete. Card Log logs at once with log_start and the default meal and shows the
+  same toast with Undo (recipecards.js `loggedText`).
+- Naming: Find (row), Change (the inline search), Ask Claude (one row), Search Only and With Claude (the block), More Options (the
+  finder); Read and Read Without Claude on import; Add Recipe on the tab and the import screen.
+- Tests: tests/ui/rowmatch.test.mjs, recipecards.test.mjs, recipeurl.test.mjs, shellquick.test.mjs, tests/test_core.py (search
+  order), tests/test_recipe_search.py (Claude candidates), tests/test_static_shell.py. Shell cache macrolog-shell-v105.

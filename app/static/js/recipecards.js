@@ -2,6 +2,7 @@
 // placeholder tone, the grid class and the card menu. No DOM, so node can test them (tests/ui/recipecards.test.mjs).
 import { MEALS, MEAL_LABELS, fmtNum, servingText, plural, ownerText } from './util.js';
 import { photoUrl } from './photomath.js';
+import { logStart, recipeAmountText } from './recipeimport.js';
 
 // How many ingredient lines a recipe has, from the list route (items, else needed plus skipped).
 export function ingredientCount(meal) {
@@ -108,17 +109,25 @@ export function photoButtonLabel(meal, photosOn) {
 // The toast after logging a recipe that has no photo, and its Take Photo button.
 export const photoPromptText = (name) => 'Add a photo of ' + String(name || 'this recipe') + '?';
 
-// The card menu: Log, Cooking and Duplicate for every recipe I can read; Delete and the photo actions only with can_edit.
-// Returns [{ key, label }].
+// The card menu (phase 4, audit P12): Log with the portion it logs at once ("Log 1 Serving", the remembered portion, issue #77),
+// Cooking and Duplicate for every recipe I can read; Photo (one item for upload, camera, link and remove) and Delete only with
+// can_edit. Returns [{ key, label }].
 export function cardMenuItems(meal, photosOn) {
   const m = meal || {};
   const edit = m.can_edit !== false;
-  const out = [{ key: 'log', label: 'Log' }, { key: 'cooking', label: 'Cooking' }];
-  if (edit) out.push(...photoMenuItems(m, photosOn));
+  const s = logStart(m);
+  const out = [{ key: 'log', label: 'Log ' + titleWords(recipeAmountText(s.amount, s.unit)) }, { key: 'cooking', label: 'Cooking' }];
+  if (edit) out.push({ key: 'photo', label: 'Photo' });
   out.push({ key: 'duplicate', label: 'Duplicate' });
   if (edit) out.push({ key: 'delete', label: 'Delete' });
   return out;
 }
+// "1 serving" in menu case, "1 Serving"; every other unit stays as written ("250 g", "25% of the recipe").
+const titleWords = (t) => t.replace(/\b(serving|servings)\b/, (w) => w[0].toUpperCase() + w.slice(1));
+
+// The toast after a one tap log: "Logged 1 serving of Pancakes to Lunch" (no meal: no "to").
+export const loggedText = (name, amount, unit, meal) => 'Logged ' + recipeAmountText(amount, unit) + ' of ' + String(name || 'the recipe')
+  + (meal && MEAL_LABELS[meal] ? ' to ' + MEAL_LABELS[meal] : '');
 
 // The menu button's name: "More Actions for Pancakes".
 export function menuLabel(meal) { return 'More Actions for ' + String((meal && meal.name) || 'Recipe'); }

@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  ROW_STATES, rowState, rowActions, ACTION_LABELS, rowChip, rowLine, foodText, MATCH_MODES, matchModes, matchMode, matchBlock, openCount,
-  searchIds, claudeIds, confidentIds, isConfident, chunks, claudeDoneText, walkDoneText,
-  reviewOrder, reviewNext, reviewPos, lineOf, searchStart, topResults, SEARCH_RESULTS, matchedLine, restoreRowBody,
+  ROW_STATES, rowState, rowActions, ACTION_LABELS, rowChip, rowLine, foodText, MATCH_MODES, matchModes, matchMode, matchBlockShows, openCount,
+  searchIds, claudeIds, confidentIds, isConfident, chunks, matchDoneText, isCollapsed, collapsedMarks, collapsibleCount, PREVIOUS_MARK,
+  lineOf, searchStart, topResults, SEARCH_RESULTS, matchedLine, restoreRowBody,
 } from '../../app/static/js/rowmatch.js';
 import * as ROWMATCH from '../../app/static/js/rowmatch.js';
 import { setAmountFormat, sentence } from '../../app/static/js/util.js';
@@ -28,27 +28,30 @@ test('row state machine: unmatched, suggested, accepted, check and skipped come 
   assert.equal(rowState(null), 'unmatched');
 });
 
-test('each state shows one primary action and puts the rest in the menu (issue #56)', () => {
-  assert.deepEqual(rowActions('unmatched', { aiOn: false }), { primary: ['match'], menu: ['search', 'scan', 'find', 'skip', 'remove'] });
-  assert.deepEqual(rowActions('unmatched', { aiOn: true }).primary, ['match', 'claude']);  // + and the Claude sparkle, one tap each
-  assert.deepEqual(rowActions('suggested', { aiOn: true }), { primary: ['accept'], menu: ['search', 'scan', 'claude', 'find', 'skip', 'remove'] });
-  assert.deepEqual(rowActions('suggested', { aiOn: false }).menu, ['search', 'scan', 'find', 'skip', 'remove']);
-  assert.deepEqual(rowActions('accepted', {}), { primary: [], menu: ['change', 'scan', 'find', 'amount', 'grams', 'skip', 'remove'] });
-  assert.deepEqual(rowActions('check', {}).primary, ['amount']);
-  assert.deepEqual(rowActions('skipped', {}), { primary: [], menu: ['unskip', 'remove'] });
-  assert.ok(!rowActions('accepted', { canRemove: false }).menu.includes('remove'));  // the last row stays
-  for (const s of ROW_STATES) for (const k of [...rowActions(s, { aiOn: true }).primary, ...rowActions(s, { aiOn: true }).menu]) assert.ok(ACTION_LABELS[k], k);
-  assert.deepEqual([ACTION_LABELS.match, ACTION_LABELS.claude, ACTION_LABELS.search, ACTION_LABELS.scan, ACTION_LABELS.accept],
-    ['Find Match', 'Use Claude', 'Search Again', 'Scan Barcode', 'Accept']);
+test('each state shows at most one button on the row and keeps the rest in its one panel, no menus (phase 4)', () => {
+  assert.deepEqual(rowActions('unmatched', { aiOn: false }), { row: ['open'], panel: ['search', 'scan', 'find', 'skip', 'remove'] });
+  assert.deepEqual(rowActions('unmatched', { aiOn: true }).panel, ['search', 'claude', 'scan', 'find', 'skip', 'remove']);  // Ask Claude in the results
+  assert.deepEqual(rowActions('suggested', { aiOn: true }), { row: ['accept'], panel: ['search', 'claude', 'scan', 'find', 'skip', 'remove'] });
+  assert.deepEqual(rowActions('accepted', {}), { row: [], panel: ['amount', 'search', 'scan', 'find', 'skip', 'remove'] });  // Enter Grams merged into Amount
+  assert.deepEqual(rowActions('check', {}).row, ['amount']);
+  assert.deepEqual(rowActions('skipped', {}), { row: [], panel: ['unskip', 'remove'] });
+  assert.ok(!rowActions('accepted', { canRemove: false }).panel.includes('remove'));  // the last row stays
+  for (const s of ROW_STATES) for (const k of [...rowActions(s, { aiOn: true }).row, ...rowActions(s, { aiOn: true }).panel]) assert.ok(ACTION_LABELS[k], k);
+  assert.deepEqual([ACTION_LABELS.open, ACTION_LABELS.claude, ACTION_LABELS.search, ACTION_LABELS.scan, ACTION_LABELS.find, ACTION_LABELS.accept],
+    ['Find', 'Ask Claude', 'Change', 'Scan Barcode', 'More Options', 'Accept']);
+  for (const k of ['grams', 'match', 'change', 'menu']) assert.ok(!(k in ACTION_LABELS), k);
 });
 
-test('chips say the state in words', () => {
-  assert.equal(rowChip('accepted'), 'Matched');
-  assert.equal(rowChip('unmatched'), 'Not Matched');
-  assert.equal(rowChip('suggested', { method: 'search' }), 'Suggested');
-  assert.equal(rowChip('suggested', { kind: 'candidate' }), 'Claude Suggests');
-  assert.equal(rowChip('check'), 'Check Amount');
-  assert.equal(rowChip('skipped'), 'Skipped');
+test('issue #59: matched and skipped rows fold to one line with their marks; Show Details opens them', () => {
+  assert.equal(isCollapsed('accepted', false), true);
+  assert.equal(isCollapsed('skipped', false), true);
+  for (const s of ['unmatched', 'suggested', 'check']) assert.equal(isCollapsed(s, false), false, s);  // rows that need a look stay open
+  assert.equal(isCollapsed('accepted', true), false);
+  assert.deepEqual(collapsedMarks(ok(1), 'accepted', false), []);
+  assert.deepEqual(collapsedMarks(ok(1, { estimated: true }), 'accepted', true), [PREVIOUS_MARK, 'Estimated']);
+  assert.deepEqual(collapsedMarks(un(1), 'skipped', true), ['Skipped']);
+  assert.equal(PREVIOUS_MARK, 'From Previous Recipe');
+  assert.equal(collapsibleCount([ok(1), un(2), un(3, { skipped: true }), ok(4, { check: true })], {}), 2);
 });
 
 test('rowLine shows amount, unit and name, with the note apart', () => {
@@ -60,26 +63,23 @@ test('rowLine shows amount, unit and name, with the note apart', () => {
   assert.equal(foodText(null), '');
 });
 
-test('one Match block: a choice of Match or Match With Claude, Start, and Continue Without Matching', () => {
-  assert.deepEqual(MATCH_MODES, [['walk', 'Match'], ['claude', 'Match With Claude']]);
-  assert.deepEqual(matchModes(false).map((m) => m[0]), ['walk']);  // Match With Claude only when Claude is usable
-  assert.deepEqual(matchModes(true).map((m) => m[0]), ['walk', 'claude']);
-  assert.equal(matchMode(undefined, true), 'walk');  // Match is the default
+test('one Match line: Search Only or With Claude, then Match; no Start, no Continue Without Matching (phase 4)', () => {
+  assert.deepEqual(MATCH_MODES, [['search', 'Search Only'], ['claude', 'With Claude']]);
+  assert.deepEqual(matchModes(false).map((m) => m[0]), ['search']);  // With Claude only when Claude is usable
+  assert.deepEqual(matchModes(true).map((m) => m[0]), ['search', 'claude']);
+  assert.equal(matchMode(undefined, true), 'search');  // the free search is the default
   assert.equal(matchMode('claude', true), 'claude');
-  assert.equal(matchMode('claude', false), 'walk');
-  for (const k of ['MATCH_ALL_MODES', 'matchAllPlan', 'moreText', 'matchPromptShows', 'matchPromptText', 'matchPromptCount']) assert.ok(!(k in ROWMATCH), k);
+  assert.equal(matchMode('claude', false), 'search');
+  for (const k of ['matchBlock', 'reviewOrder', 'reviewNext', 'reviewPos', 'walkDoneText', 'claudeDoneText', 'MATCH_ALL_MODES']) assert.ok(!(k in ROWMATCH), k);
   const rows = [un(1), ok(2), un(3, { skipped: true }), un(4)];
-  const meal = (over) => ({ items: rows, match_prompt_dismissed: false, ...over });
   assert.equal(openCount(rows, {}), 2);
   assert.equal(openCount(rows, { 1: sug(1) }), 2);  // a waiting suggestion is still open
-  assert.deepEqual(matchBlock(meal(), {}, { edit: true }), { choice: true, dismiss: true, link: false });
-  assert.deepEqual(matchBlock(meal(), {}, { edit: false }), { choice: false, dismiss: false, link: false });
-  assert.deepEqual(matchBlock(meal({ match_prompt_dismissed: true }), {}, { edit: true }), { choice: false, dismiss: false, link: true });
-  assert.deepEqual(matchBlock(meal({ match_prompt_dismissed: true }), {}, { edit: true, expanded: true }), { choice: true, dismiss: false, link: false });
-  assert.deepEqual(matchBlock({ items: [ok(1), un(2, { skipped: true })] }, {}, { edit: true }), { choice: false, dismiss: false, link: false });
+  assert.equal(matchBlockShows({ items: rows, match_prompt_dismissed: true }, {}, true), true);
+  assert.equal(matchBlockShows({ items: rows }, {}, false), false);
+  assert.equal(matchBlockShows({ items: [ok(1), un(2, { skipped: true })] }, {}, true), false);
 });
 
-test('Match With Claude: the rows to search, to ask Claude about and to accept on their own', () => {
+test('Match: the rows to search, to ask Claude about and to accept on their own, and the one note after it', () => {
   const items = [un(1), un(2), ok(3), un(4, { skipped: true }), un(5), un(6)];
   const props = { 2: sug(2), 5: sug(5, { confident: true }), 6: { item_id: 6, food: null } };
   assert.deepEqual(searchIds(items, props), [1, 6]);  // a row with a food suggested already has one; no result before: search again
@@ -94,27 +94,11 @@ test('Match With Claude: the rows to search, to ask Claude about and to accept o
   assert.deepEqual(confidentIds([ok(5)], props), []);  // matched meanwhile
   assert.deepEqual(chunks([1, 2, 3, 4, 5], 2), [[1, 2], [3, 4], [5]]);
   assert.deepEqual(chunks([], 15), []);
-  assert.equal(claudeDoneText(8, 3, 1, ''), 'Matched 8 ingredients. 3 suggestions are waiting for a look. Tap Accept on a row or start Match to go through them. 1 ingredient had no match.');
-  assert.equal(claudeDoneText(1, 0, 0, ''), 'Matched 1 ingredient.');
-  assert.equal(claudeDoneText(0, 1, 0, ''), 'Nothing was sure enough to match on its own. 1 suggestion is waiting for a look. Tap Accept on a row or start Match to go through them.');
-  assert.equal(walkDoneText(5, 2), 'Matched 5 ingredients. 2 ingredients are still open.');
-  assert.equal(walkDoneText(1, 1), 'Matched 1 ingredient. 1 ingredient is still open.');
-  assert.equal(walkDoneText(0, 0), 'Nothing was matched.');
-  for (const t of [claudeDoneText(2, 2, 2, ''), walkDoneText(2, 2)]) assert.ok(!t.includes(':') && !t.includes('\u2014'));
-});
-
-test('Match walks unmatched and suggested rows in list order and skips rows matched meanwhile', () => {
-  const items = [ok(1), un(2), un(3, { skipped: true }), un(4), ok(5, { check: true }), un(6)];
-  const props = { 4: sug(4) };
-  const order = reviewOrder(items, props);
-  assert.deepEqual(order, [2, 4, 6]);
-  assert.equal(reviewNext(order, items, props, null), 0);
-  assert.equal(reviewNext(order, items, props, 0), 1);
-  const later = items.map((it) => (it.id === 4 ? ok(4) : it));  // row 4 was accepted
-  assert.equal(reviewNext(order, later, {}, 0), 2);
-  assert.equal(reviewNext(order, later, {}, 2), -1);
-  assert.deepEqual(reviewOrder([ok(1)], {}), []);
-  assert.equal(reviewPos(1, 3), 'Ingredient 2 of 3');
+  const after = [ok(1), ok(2), ok(3), ok(4), ok(5, { check: true }), un(6), un(7), un(8, { skipped: true })];
+  assert.equal(matchDoneText(after, { 6: sug(6) }), 'Matched 5 of 7. 2 need a look. 1 has no match.');
+  assert.equal(matchDoneText([ok(1), un(2, { skipped: true })], {}), 'Matched 1 of 1.');
+  assert.equal(matchDoneText([un(1), un(2)], { 1: sug(1) }), 'Matched 0 of 2. 1 needs a look. 1 has no match.');
+  for (const t of [matchDoneText(after, {})]) assert.ok(!t.includes(':') && !t.includes('\u2014'));
 });
 
 test('inline search: the line for the amount, the start text and at most 5 results', () => {

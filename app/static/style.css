@@ -704,22 +704,22 @@ body.has-undo main { padding-bottom: 96px; }  /* room to scroll the last rows ab
 .chip-check { border-color: var(--over); color: var(--text); background: var(--warn-bg); }
 .chip-skipped { color: var(--muted); }
 .state-skipped .ing-line { color: var(--muted); font-weight: 400; text-decoration: line-through; }
-.ing-btns { flex: none; display: flex; align-items: center; gap: 2px; }
-.ing-plus, .ing-claude, .ing-menu-btn { width: 44px; height: 44px; display: inline-flex; align-items: center; justify-content: center; padding: 0;
-  border-radius: 12px; cursor: pointer; font: inherit; }
-.ing-plus { border: 2px solid var(--accent); background: var(--accent); color: var(--accent-text); font-size: 1.6rem; font-weight: 600; line-height: 1; }
-.ing-claude { border: 1px solid var(--line); background: var(--card); color: var(--accent); }
-.ing-menu-btn { border: 0; background: transparent; color: var(--muted); }
-.ing-menu-btn:hover, .ing-menu-btn[aria-expanded=true] { background: var(--track); color: var(--text); }
-.ing-plus:disabled, .ing-claude:disabled { opacity: .45; cursor: default; }
-.ing-plus[aria-busy=true], .ing-claude[aria-busy=true] { opacity: 1; animation: ing-pulse 1s ease-in-out infinite alternate; }
-@keyframes ing-pulse { from { opacity: 1; } to { opacity: .45; } }
-@media (prefers-reduced-motion: reduce) { .ing-plus[aria-busy=true], .ing-claude[aria-busy=true] { animation: none; opacity: .6; } }
-.ing-menu { position: relative; }
-.ing-menu .card-menu { top: 46px; right: 0; }
-.ing-menu .card-menu.up { top: auto; bottom: 46px; }
-.ing-acts { margin: 4px 0 0; gap: 6px; }
-.ing-acts .btn.small { min-height: 44px; min-width: 88px; }
+.ing-btns { flex: none; display: flex; align-items: center; gap: 4px; }
+.ing-btns .btn.small { min-height: 44px; min-width: 72px; }
+/* Phase 4 (issue #59): the line is the button that opens the row's one panel; a matched or skipped row is one plain line. */
+.ing-open { display: block; width: 100%; min-height: 32px; padding: 2px 0; border: 0; background: transparent; color: var(--text); font: inherit;
+  text-align: left; cursor: pointer; border-radius: 6px; }
+.ing-open:disabled { cursor: default; opacity: 1; color: var(--text); }
+.ing-open:hover .ing-line { text-decoration: underline; }
+.ing-row.folded { padding: 2px 0 2px 2px; }
+.ing-row.folded .ing-main { min-height: 40px; align-items: center; }
+.ing-row.folded .ing-line { font-weight: 400; }
+.ing-marks { font-size: .8125rem; color: var(--muted); }
+.state-skipped.folded .ing-line { text-decoration: line-through; color: var(--muted); }
+.ing-tools { margin: 6px 0 4px; gap: 6px; }
+.ing-tools .btn.small { min-height: 40px; }
+.ing-ask .ing-result-name { color: var(--accent); }
+.amount-check { margin: 0 0 6px; }
 .ing-panel { margin: 6px 0 2px; }
 .ing-search-row { margin: 0 0 4px; gap: 6px; }
 .ing-search-row input { flex: 1; min-width: 0; min-height: 44px; }
@@ -729,48 +729,35 @@ body.has-undo main { padding-bottom: 96px; }  /* room to scroll the last rows ab
   color: var(--text); text-align: left; font: inherit; cursor: pointer; }
 .ing-result:hover, .ing-result:focus { background: var(--track); }
 .ing-result-sub { display: block; font-size: .8125rem; }
-/* The Match block (issue #56): count line, the choice of Match or Match With Claude as two joined segments, Start, Continue Without Matching. */
+/* The Match block (phase 4): the count line with Show Details, then Search Only or With Claude and Match on one line. */
 .match-block { margin: 0 0 10px; }
 .match-block [hidden] { display: none; }
-.match-count-row { align-items: center; gap: 0 8px; }
+.match-count-row { align-items: center; gap: 0 8px; justify-content: space-between; }
 .match-count-row .ing-count { margin: 0; }
-.match-choice { gap: 8px; margin: 8px 0 0; align-items: center; }
-.match-modes { gap: 0; flex-wrap: nowrap; }
-.match-modes .match-mode { border-radius: 0; min-height: 44px; padding: 0 12px; white-space: nowrap; }
-.match-modes .match-mode:first-child { border-radius: 20px 0 0 20px; }
-.match-modes .match-mode:last-child { border-radius: 0 20px 20px 0; border-left: 0; }
-.match-block .btn.ghost { margin-top: 4px; }
-.walk .walk-pick { margin: 4px 0 0; }
-.walk .walk-nav { border-top: 1px solid var(--line); padding-top: 8px; }
+.match-count-row .ing-count:focus { outline: none; }
+.match-choice { gap: 8px; margin: 6px 0 0; align-items: center; flex-wrap: nowrap; }
+.match-choice select { flex: 1 1 auto; min-width: 0; min-height: 44px; }
+.match-choice .match-start { flex: 0 0 auto; }
 .ing-list[hidden] { display: none; }
-.review-one { margin: 0 0 10px; padding: 10px 12px; border-color: var(--accent); }
-.review-one h3 { margin: 0 0 4px; font-size: .875rem; color: var(--muted); }
-.review-one h3:focus { outline: none; }
-.review-line { margin: 0 0 4px; font-weight: 600; font-size: 1.05rem; }
-.review-one .row { margin: 8px 0 0; gap: 6px; }
 .ing-status-box .msg { margin: 4px 0 8px; }
 .ing-section .check-notes { margin-bottom: 8px; }
-/* The short review before saving: one text box per ingredient, a muted note under a line that needs a weight. */
+/* The short review before saving (phase 4): amount and unit fields, then the name and note as text you tap to edit. */
 .review-head { gap: 0 10px; }
 .review-lines { list-style: none; padding: 0; margin: 0 0 8px; }
-.review-row { padding: 6px 0; border-bottom: 1px solid var(--line); }
+.review-row { padding: 4px 0; border-bottom: 1px solid var(--line); }
 .review-row:last-child { border-bottom: 0; }
-/* Phone: amount, unit and x share the first line, the name and note share the second. Wide: one line. */
-.review-fields { display: grid; gap: 4px 6px; grid-template-columns: 4.5em minmax(0, 1fr) minmax(0, 1fr) 40px; align-items: center; }
-.review-fields input, .review-fields select { min-height: 38px; padding: 4px 8px; width: 100%; }
-.review-amount { grid-column: 1; }
-.review-unit { grid-column: 2 / 4; flex-direction: row; gap: 4px; }
-.review-unit > select { flex: 1 1 0; }
-.review-unit > input { flex: 1 1 0; }
-.review-fields .review-remove { grid-column: 4; grid-row: 1; min-width: 40px; min-height: 38px; padding: 0; font-size: 1.25rem; }
-.review-name { grid-column: 1 / 3; }
-.review-note { grid-column: 3 / -1; font-size: .875rem; }
+.review-fields { display: grid; gap: 4px 6px; grid-template-columns: 4em 6.5em minmax(0, 1fr); align-items: center; }
+.review-fields input, .review-fields select { min-height: 40px; padding: 4px 6px; width: 100%; }
+.review-unit { flex-direction: row; gap: 4px; min-width: 0; }
+.review-unit > select { flex: 1 1 0; min-width: 0; }
+.review-text { min-height: 44px; padding: 2px 4px; border: 0; background: transparent; color: var(--text); font: inherit; text-align: left;
+  cursor: pointer; border-radius: 6px; overflow-wrap: anywhere; }
+.review-text:hover .review-name-text { text-decoration: underline; }
+.review-edit { display: grid; gap: 6px; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); margin: 6px 0 2px; }
+.review-edit input { min-height: 40px; padding: 4px 8px; width: 100%; }
+.review-edit .row { grid-column: 1 / -1; margin: 0; gap: 6px; }
 .review-flag { margin: 2px 0 0 2px; font-size: .8125rem; }
-@media (min-width: 640px) {
-  .review-fields { grid-template-columns: 5em 14em minmax(0, 2fr) minmax(0, 1.2fr) 40px; }
-  .review-unit, .review-name, .review-note { grid-column: auto; }
-  .review-fields .review-remove { grid-column: 5; grid-row: auto; }
-}
+@media (min-width: 640px) { .review-fields { grid-template-columns: 5em 9em minmax(0, 1fr); } }
 .review-steps { margin-top: 12px; }
 .review-steps > .steps-editor, .review-steps > div { padding: 0 12px; }
 .review-foot { margin-top: 12px; }
@@ -859,3 +846,29 @@ label.btn.busy { opacity: .5; pointer-events: none; }
 .adv-group > h2 { font-size: .8125rem; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 18px 0 8px; }
 .adv-group h3 { font-size: .95rem; margin: 16px 0 4px; }
 .settings-end { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0; }
+
+/* Phase 4: the Yours tag on own foods in search (issue #58). */
+.src-own { border-color: var(--accent); color: var(--text); }
+/* Phase 4: the Recipes tab selects, the recipe screen header, Log row and More menu, the import box and the card Photo dialog. */
+.recipe-selects { gap: 8px; margin: 8px 0 0; flex-wrap: nowrap; }
+.recipe-selects select { flex: 1 1 0; min-width: 0; min-height: 44px; }
+.recipe-selects select[hidden] { display: none; }
+.recipe-view .bar { justify-content: space-between; }
+.recipe-more-menu { position: relative; }
+.recipe-more-menu .card-menu, .recipe-more-menu .card-menu.up { top: calc(100% + 4px); bottom: auto; right: 0; }
+.recipe-title .title-btn { padding: 0; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; cursor: text; }
+.recipe-title .title-btn:hover { text-decoration: underline dotted; }
+.recipe-title .title-in { width: 100%; font: inherit; padding: 2px 6px; }
+.recipe-head-line { line-height: 2.4; }
+.recipe-head-line .servings-in { width: 3.5em; min-height: 36px; padding: 2px 6px; margin-right: 4px; text-align: center; }
+.recipe-tool { margin: 0 0 8px; }
+.recipe-log-row { gap: 8px; align-items: center; margin: 0 0 12px; flex-wrap: nowrap; }
+.recipe-log-row select { flex: 1 1 auto; min-width: 0; min-height: 44px; }
+.recipe-log-row .btn { flex: 0 0 auto; }
+.import-acts { gap: 8px; margin: 8px 0 0; }
+.import-acts .import-read { min-width: 110px; }
+.import-photos.disabled { opacity: .5; pointer-events: none; }
+.import-alt { margin: 4px 0 0; }
+.import-foods { margin-top: 16px; }
+.import-note { margin-top: 8px; }
+.photo-chooser .stack { display: flex; flex-direction: column; gap: 8px; }
