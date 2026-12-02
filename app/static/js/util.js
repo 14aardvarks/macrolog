@@ -1091,6 +1091,24 @@ export function ownerEmptyText(owner) {
     : sentence('No recipes yet. Tap New Recipe or Import Recipe, or tap Save As Recipe under a meal on Today');
 }
 
+// The Recipes tab shows only the filters that apply (v89, shell audit P15). The owner chips (Mine, Shared With Me, All) show once
+// any recipe is shared: one of mine that is shared, or one someone shares with me. Without them the list is every recipe I can see.
+export function sharingInUse(items) {
+  return (items || []).some((rec) => rec && (rec.shared || rec.mine === false));
+}
+
+// The meal chips for the tags in use: All, then each meal some recipe is tagged with (meal order), then Untagged when some recipe
+// has no tag. Empty (no chip row at all) when no recipe has a tag, since All alone filters nothing.
+export function recipeTagFilters(items) {
+  const list = items || [];
+  const used = MEALS.filter((m) => list.some((rec) => (rec.meals || []).includes(m)));
+  if (!used.length) return [];
+  return ['all', ...used, ...(list.some((rec) => !(rec.meals || []).length) ? ['untagged'] : [])];
+}
+
+// Today's line while the goals are still the defaults (v89): "Daily goal 3000 kcal." before a Change link.
+export function goalHintText(kcal) { return 'Daily goal ' + fmtNum(kcal, 0) + ' kcal.'; }
+
 // ---------- Recipes tab sort ----------
 
 export const RECIPE_SORTS = ['recent', 'name', 'used'];

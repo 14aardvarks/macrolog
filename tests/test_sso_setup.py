@@ -312,6 +312,12 @@ def test_setup_creates_first_admin_and_signs_in(empty):
     assert "owner-password-1" not in json.dumps(user("owner"))
 
 
+def test_setup_without_a_display_name_uses_the_username(empty):
+    """The first run form has no Display name box (v89): the username is the display name until an admin changes it."""
+    r = client_for(empty).post("/api/auth/setup", json=setup_body())
+    assert r.status_code == 200 and r.json()["display_name"] == "owner"
+
+
 def test_setup_is_409_forever_once_a_user_exists(empty):
     client = client_for(empty)
     assert client.post("/api/auth/setup", json=setup_body()).status_code == 200

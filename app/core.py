@@ -1281,6 +1281,7 @@ def get_day(user: CurrentUser, day: str | None = None):
         rows = c.execute("SELECT e.*, f.source AS source FROM entries e LEFT JOIN foods f ON f.id=e.food_id "
                          "WHERE e.user_id=? AND e.day=? ORDER BY e.id", (user["id"], day)).fetchall()
         goals = read_goals(c, user["id"])
+        goals_set = c.execute("SELECT 1 FROM goals WHERE user_id=?", (user["id"],)).fetchone() is not None
         mtargets = micro_targets(c, user["id"])
         items = day_items(c, user["id"], rows)  # totals and micros below still count every ingredient row once, as before
     flat = [entry_dict(r) for r in rows]  # kcal as Today shows it (estimated where the source had none)
@@ -1293,7 +1294,8 @@ def get_day(user: CurrentUser, day: str | None = None):
             "targets": {k: r1(v) for k, v in targets.items()},
             "percent": {k: math.floor(100 * sums[k] / targets[k] + 0.5) if targets[k] else 0 for k in MACROS},
             "remaining": {k: r1(targets[k] - sums[k]) for k in MACROS},
-            "micros": day_micros(rows, mtargets)}
+            "micros": day_micros(rows, mtargets),
+            "goals_set": goals_set}  # false until the user saves goals once: Today then shows the default goal with a Change link
 
 
 # ---------- quick lists and favorites ----------

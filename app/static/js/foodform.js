@@ -43,7 +43,6 @@ export function renderFoodForm(root, opts, ctx) {
   const mealOpts = [{ value: 'none', label: MEAL_LABELS.none }, ...MEALS.map((m) => ({ value: m, label: MEAL_LABELS[m] }))];
   const mealSel = select(mealOpts, (ctx.settings && ctx.settings.default_meal) || guessMeal(new Date().getHours()), { 'aria-label': 'Meal' });
   const status = h('div', { 'aria-live': 'polite' });
-  const confirm = h('input', { type: 'checkbox' });
   const saveBtn = h('button', { class: 'btn primary', type: 'submit' }, edit ? 'Save Changes' : fromAi ? 'Save and Continue' : 'Save Food');
   const warns = (opts.warnings || []).map((w) => h('li', null, sentence(w)));
 
@@ -72,7 +71,6 @@ export function renderFoodForm(root, opts, ctx) {
     edit ? (canLookUp(edit) ? refreshControl(edit, fillBlanks).el
       : h('p', { class: 'sub' }, 'Nothing to look up. Add a barcode to fill blank nutrients from Open Food Facts or USDA.')) : null,
     edit ? null : h('label', { class: 'field' }, h('span', null, 'Meal when you log it'), mealSel),
-    fromAi ? h('label', { class: 'check' }, confirm, described ? ' I checked these values' : ' I checked these values against the label') : null,
     status, saveBtn,
     edit ? h('button', { class: 'btn danger', type: 'button', onclick: remove }, 'Delete Food') : null);
   root.appendChild(form);
@@ -115,7 +113,7 @@ export function renderFoodForm(root, opts, ctx) {
     }
     if (out.serving_amount != null && out.serving_amount <= 0) bad.push('Serving amount');
     if (bad.length) { show(status, message('Check: ' + bad.join(', ') + '.', 'error')); return; }
-    if (fromAi && !confirm.checked) { show(status, message(described ? 'Tick the box to confirm you checked the values.' : 'Tick the box to confirm the values match the label.', 'error')); return; }
+    // A Claude draft saves with one tap (v89): Save and Continue is the check. The Claude badge and Estimate tag mark the food.
     saveBtn.disabled = true;
     try {
       if (edit) {

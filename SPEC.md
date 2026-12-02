@@ -203,7 +203,7 @@ GET  /api/quick/recent?meal=breakfast|lunch|dinner|snack|dessert|all   # Past Fo
 POST /api/favorites/{food_id}   DELETE /api/favorites/{food_id}   # POST also un-hides the food
 ```
 Meal tags (breakfast|lunch|dinner|snack|dessert, zero or more) live in `favorite_tags(user_id, food_id, meal)` and `recipe_tags(meal_id, meal)`;
-existing favorites and recipes start untagged. Untagged items show under every meal on Add. `recipe_logs` records each recipe log with its meal.
+existing favorites and recipes start untagged. Add never filters by tag since v88; tags only sort (`sortByMeal`). `recipe_logs` records each recipe log with its meal.
 `hidden_foods(user_id, food_id)` hides a food from the user's Recent and Yesterday lists (Remove From My Lists). Deleting a food is separate, see DELETE /api/foods/{id}. `foods.created_by` is the creating user.
 Logging a favorite (POST /api/entries) or a recipe with a meal adds that tag; tags are never removed automatically; logging un-hides a food.
 ```
@@ -424,7 +424,7 @@ and an active SSO-linked admin. Every write appends to `admin_log` (no secret va
 
 Mobile first, one-hand use, also fine on desktop. Plain ES modules, under about 1000 lines of JS total, no libraries.
 Screens: Login, Today, Add, Recipes, Picker, Claude fallback, Settings. Bottom nav: Today, Add, Recipes, Settings.
-- Recipes tab (js/recipes.js, helpers in js/recipeimport.js and js/recipecards.js): New Recipe and Import Recipe buttons, then my recipes (and shared ones per the Owner filter, see Shared Recipes) as photo cards (see Recipe Cards). Above the list: a search box (every word of the name must match), a Meal filter chip row (All, Breakfast, Lunch, Dinner, Snack, Dessert, Untagged; strict, same as Saved, via SAVED_FILTERS and filterSavedItems) and a Sort select (Recent, Name (A to Z), Most Used; util.js `sortRecipes`; Recent, the default, is the last edited first, falling back to created, ties the highest id first, from `updated_at` and `created_at` on each recipe, util.js `recipeStamp`; Most Used is the total of the per meal `counts` from GET /api/meals). The list is one flat list with no grouping by meal (the Group Recipes By Meal setting `group_recipes` was removed in #51; see Recipe recency below). The list shows 20 rows with Show More. The chosen filter and sort are kept in memory for the session, the search text is not. Every recipe, partial or complete, opens the recipe screen (a partial one keeps its "3 of 8 matched" badge and shows the quiet sentence "5 ingredients are not counted."): Log
+- Recipes tab (js/recipes.js, helpers in js/recipeimport.js and js/recipecards.js): New Recipe and Import Recipe buttons, then my recipes (and shared ones per the Owner filter, see Shared Recipes) as photo cards (see Recipe Cards). Above the list: a search box (every word of the name must match), a Meal filter chip row (since v89 only the tags in use, see Shell Quick Wins; strict, same as Saved, via filterSavedItems) and Sort (since v89 a menu button beside search: Recent, Name (A to Z), Most Used; util.js `sortRecipes`; Recent, the default, is the last edited first, falling back to created, ties the highest id first, from `updated_at` and `created_at` on each recipe, util.js `recipeStamp`; Most Used is the total of the per meal `counts` from GET /api/meals). The list is one flat list with no grouping by meal (the Group Recipes By Meal setting `group_recipes` was removed in #51; see Recipe recency below). The list shows 20 rows with Show More. The chosen filter and sort are kept in memory for the session, the search text is not. Every recipe, partial or complete, opens the recipe screen (a partial one keeps its "3 of 8 matched" badge and shows the quiet sentence "5 ingredients are not counted."): Log
   (Meal, Amount and a unit from meal.portions: servings, % of recipe, and the yield units when a yield is set; POST /api/meals/{id}/log
   with amount and unit, so the server scales it), the Ingredients list, matched in place (see Recipe First, v77), Meal Tags, Rename, Steps, Serving Size (js/servingsize.js:
   servings, Total yield amount and unit, Use Total of Ingredients when the yield is blank and ingredient_grams is known, which fills it
@@ -458,7 +458,7 @@ Screens: Login, Today, Add, Recipes, Picker, Claude fallback, Settings. Bottom n
   the bottom nav and there is no Type button (see Picker Sticky Footer).
 - Lookup failure: show "Not Found" with two buttons, "Ask Claude" (only if can_ask_ai) and "Enter Manually". Ask Claude suggests photographing the NUTRITION
   LABEL (optionally with the barcode in the same photo), resizes images client side (max 1280 px, JPEG 0.8), uploads, shows the draft in an editable form
-  with any warnings, and only saves via POST /api/foods after the user confirms.
+  with any warnings, and only saves via POST /api/foods after the user taps Save and Continue (that tap is the check since v89; no checkbox).
 - Add: a Source select (labelled Source, above the search box: All Sources, Open Food Facts, USDA, Claude; util.js `SEARCH_SOURCES`, `searchSources`, `startSource`; Claude is left out while ai_allow_lookup is off;
   it starts at the per user Display setting Default Search Source (All Sources by default), and a change here lasts for the session,
   `searchAction`, `searchHint`) picks where the search box looks and is remembered for the session (state.source). All Sources is the
@@ -538,7 +538,7 @@ Screens: Login, Today, Add, Recipes, Picker, Claude fallback, Settings. Bottom n
   "Anthropic Pricing Page" to https://platform.claude.com/docs/en/about-claude/pricing; the admin price fields match),
   Connect SSO (plain link to /auth/oidc/link, shown when /api/auth/config oidc is true and me.sso_linked is false) and
   Disconnect SSO (POST /api/auth/sso/unlink, shown when linked and has_password). The app opens Settings for `/#settings` (js/routes.js reads it as `#/settings`).
-- First run: when /api/auth/config needs_setup is true, show a setup form (username, display name, password) posting to
+- First run: when /api/auth/config needs_setup is true, show a setup form (username and password since v89; the display name is the username) posting to
   /api/auth/setup instead of the login screen.
 - Admin page (only when me.is_admin; every Claude field and the three Allow Claude switches carry a hint with their default): Users, Sign-in (OIDC fields, redirect URI with copy button, checklist, Test connection,
   local login toggle), Claude and USDA settings, Log.
@@ -688,7 +688,7 @@ POST   /api/entry-groups/{id}/copy {day?, meal?, amount?, unit?} -> recipe log i
   another owner's recipe clears only my deleted_foods row and never un-deletes the owner's food for everyone. GET /api/saved stays own only.
 - Client: util.js `RECIPE_OWNERS`, `RECIPE_OWNER_LABELS`, `recipeOwner`, `filterRecipeOwner`, `ownerText` ("Shared by Ann", "Shared" for my own shared
   one), `ownerEmptyText`, `DEFAULT_DISPLAY.recipe_owner`. The Recipes tab loads GET /api/meals?owner=all and filters with an Owner filter chip row
-  (Mine, Shared With Me, All) between search and the Meal filter, saved at once as recipe_owner. Cards show the owner line. The recipe screen shows the
+  (Mine, Shared With Me, All) between search and the Meal filter, saved at once as recipe_owner; since v89 the row shows only once a recipe is shared (`sharingInUse`). Cards show the owner line. The recipe screen shows the
   owner line; with can_edit it adds a Sharing section (switch "Share With Other Users", hint stating it is off by default) and a Duplicate section,
   otherwise only Steps (read only) and Make It Yours with Duplicate. Add, Recipes lists mine and shared (owner in the sub line, delete only on mine).
   Shell cache macrolog-shell-v57 (v57, issue #32: amount boxes keep the exact stored value until edited).
@@ -1358,4 +1358,22 @@ GET    /api/photos/{name}  -> image/jpeg, Cache-Control "private, max-age=315360
   (Saved is where tags are managed; its hint now says tags put an item first on Add).
 - Guide section "Meals on Add" replaces "The Meal Selector on Add". Tests: tests/ui/mealfilter.test.mjs, dessert.test.mjs,
   recipe.test.mjs. Shell cache macrolog-shell-v88.
+
+## Shell Quick Wins (v89, simplification phase 1, shell audit P1, P2, P13, P15)
+- P1 Delete This Recipe asks nothing: done with Undo Instead of Confirms (v86). `deleteRecipeConfirm` is gone; DELETE /api/meals/{id}
+  and Recently Deleted are unchanged.
+- P2 Claude drafts: the "I checked these values" checkbox and its "Tick the box" error are gone from foodform.js. Save and Continue
+  saves at once; the Claude source badge, the Estimate tag, the warnings and the editable values stay.
+- P13 First run: two fields, Username and Password. The Display name box is gone (POST /api/auth/setup without display_name stores the
+  username, as it always did for a blank one; an admin can change it under Admin, Users). Show password is an eye button inside the
+  field (dom.js `passwordField`: aria-pressed, aria-label Show password or Hide password, focus stays in the field). GET /api/day
+  answers `goals_set` (false until the user has a goals row, that is until goals are saved once); while false Today shows one line
+  under the heading, util.js `goalHintText` ("Daily goal 3000 kcal.") and a Change link that opens Settings.
+- P15 Recipes tab shows only what applies. The owner chips (Mine, Shared With Me, All) show only once a recipe is shared, one of mine
+  or one shared with me (util.js `sharingInUse`); without them the list is every recipe I can see and the saved recipe_owner is kept
+  for later. The meal chips list All, then only the meals some recipe is tagged with, then Untagged when some recipe has no tag
+  (`recipeTagFilters`); no tags at all hides the row, and a chosen tag that is no longer used falls back to All. Sort is a menu
+  button beside the search box (menu.js `menuButton`, items "Sort by Recent", "Sort by Name (A to Z)", "Sort by Most Used", the
+  current one ticked; its accessible name says the current sort). The empty state text is unchanged.
+- Tests: tests/ui/shellquick.test.mjs, tests/test_shell_quick.py, tests/test_sso_setup.py. Shell cache macrolog-shell-v89.
 

@@ -5,7 +5,7 @@ import {
   MEALS, MEAL_LABELS, parseDecimal, parseAmount, amountText, servingText, qtyText, amountMemo, setAmountFormat, unitLabel, fmtNum, fmtAmount, groupByMeal, mealGroupsAll, quickLabel, checkedItems, canSaveRecipe, rowAmountText, applyRowPick, draftFits, localDate, progressText, remainingText,
   sentence, matchAmount, linePick, newRecipeDraft, recipeAddRow, recipeSetRow, stepsBack, barWidth, barState, debounce, digitsOnly, guessMeal, pctTotal, latestGuard, sortByMeal, pageOf, PAGE_SIZE, emptyText,
   entryKey, todayHold, holdFresh, holdTarget, DEFAULT_DISPLAY, searchSource, searchAction, searchHint, aiFeature, aiFeatureOff, searchSources, startSource,
-  ownerText, sortRecipes, MAX_AI_TEXT, CLAUDE_CAP_NOTE, FALLBACK_TEXT, FALLBACK_FAILED,
+  ownerText, sortRecipes, goalHintText, MAX_AI_TEXT, CLAUDE_CAP_NOTE, FALLBACK_TEXT, FALLBACK_FAILED,
 } from './util.js';
 import { microSection, displaySection, microTargets } from './micros.js';
 import { viewToggle, dayTable } from './daytable.js';
@@ -424,7 +424,10 @@ async function todayScreen(root) {
       h('button', { class: 'btn', type: 'button', onclick: () => go('add', {}) }, 'Add'),
       h('button', { class: 'btn primary', type: 'button', onclick: () => go('scan', { autostart: true }) }, cameraIcon(), 'Scan')),
       d.entries.length && disp.show_table !== false ? viewToggle(view, (v) => { paint(v); ctx.saveDisplay({ today_view: v }).catch(() => {}); }) : null, body, status));
-  root.appendChild(h('section', { class: 'screen wide' }, h('h1', null, 'Today'), grid));
+  // Until goals are saved once, the default goal is named with a Change link, so a 3000 kcal default is never silently assumed (v89).
+  const goalHint = d.goals_set === false ? h('p', { class: 'sub goal-hint' }, goalHintText(d.targets.kcal),
+    h('button', { class: 'link-btn', type: 'button', onclick: () => go('settings') }, 'Change')) : null;
+  root.appendChild(h('section', { class: 'screen wide' }, h('h1', null, 'Today'), goalHint, grid));
 }
 
 // A Today row opens the picker for a food, or the recipe log screen for a logged recipe (one group of ingredient rows).

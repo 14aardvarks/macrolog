@@ -3,9 +3,9 @@
 import { api } from './api.js';
 import { toast } from './toast.js';
 import { h, clear, field, message, show, select } from './dom.js';
-import { MEALS, MEAL_LABELS, fmtNum, pageOf, PAGE_SIZE, stepsCheck, amountMemo, SAVED_FILTERS, SAVED_FILTER_LABELS, filterSavedItems,
+import { MEALS, MEAL_LABELS, fmtNum, pageOf, PAGE_SIZE, stepsCheck, amountMemo, SAVED_FILTER_LABELS, filterSavedItems,
   RECIPE_SORTS, RECIPE_SORT_LABELS, sortRecipes, sentence, RECIPE_OWNERS, RECIPE_OWNER_LABELS, recipeOwner, filterRecipeOwner, ownerText,
-  ownerEmptyText } from './util.js';
+  ownerEmptyText, sharingInUse, recipeTagFilters } from './util.js';
 import { recipeListSub, notCounted, notCountedText, servingsText, perServingText, tagsText, portionUnits, portionFraction, portionAmount, yieldText } from './recipeimport.js';
 import { servingSizeEditor } from './servingsize.js';
 import { ingredientSection } from './ingrows.js';
@@ -96,28 +96,34 @@ export async function renderRecipes(root, ctx) {
   const row = (m) => { const c = recipeCard(m, open, act); c.setAttribute('data-id', String(m.id)); return c; };
   const grid = (items) => h('ul', { class: cardGridClass(photosOn()) }, items.map(row));
   const q = h('input', { type: 'search', placeholder: 'Search recipes', 'aria-label': 'Search recipes', autocomplete: 'off', enterkeyhint: 'search' });
-  const sortSel = select(RECIPE_SORTS.map((s) => ({ value: s, label: RECIPE_SORT_LABELS[s] })), listView.sort, { 'aria-label': 'Sort recipes' });
+  // Only the filters that apply (v89): owner chips once something is shared, meal chips for the tags in use, Sort in a menu.
   const filterBox = h('div', { class: 'chips', role: 'group', 'aria-label': 'Meal filter' });
-  const paintChips = () => filterBox.querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', b.dataset.meal === listView.meal ? 'true' : 'false'));
-  for (const m of SAVED_FILTERS) {
-    filterBox.appendChild(h('button', { class: 'chip', type: 'button', 'data-meal': m, onclick: () => { listView.meal = m; shown = PAGE_SIZE; paintChips(); paint(); } }, SAVED_FILTER_LABELS[m]));
-  }
-  paintChips();
   const ownerBox = h('div', { class: 'chips', role: 'group', 'aria-label': 'Owner filter' });
-  const paintOwner = () => ownerBox.querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', b.dataset.owner === owner ? 'true' : 'false'));
-  for (const o of RECIPE_OWNERS) {
-    ownerBox.appendChild(h('button', { class: 'chip', type: 'button', 'data-owner': o, onclick: () => {
-      owner = o; shown = PAGE_SIZE; paintOwner(); paint();
-      if (ctx.saveDisplay) ctx.saveDisplay({ recipe_owner: o }).catch(() => {});
-    } }, RECIPE_OWNER_LABELS[o]));
+  const sortBox = h('div', { class: 'sort-menu' });
+  const sharing = () => sharingInUse(all);
+  const curOwner = () => (sharing() ? owner : 'all');  // nothing shared: every recipe I can see, which is all mine
+  function paintFilters() {
+    const tags = recipeTagFilters(filterRecipeOwner(all, curOwner()));
+    if (!tags.includes(listView.meal)) listView.meal = 'all';
+    clear(filterBox).append(...tags.map((m) => h('button', { class: 'chip', type: 'button', 'data-meal': m, 'aria-pressed': m === listView.meal ? 'true' : 'false',
+      onclick: () => { listView.meal = m; shown = PAGE_SIZE; paintFilters(); paint(); } }, SAVED_FILTER_LABELS[m])));
+    filterBox.hidden = !tags.length;
+    clear(ownerBox).append(...RECIPE_OWNERS.map((o) => h('button', { class: 'chip', type: 'button', 'data-owner': o, 'aria-pressed': o === owner ? 'true' : 'false',
+      onclick: () => {
+        owner = o; shown = PAGE_SIZE; paintFilters(); paint();
+        if (ctx.saveDisplay) ctx.saveDisplay({ recipe_owner: o }).catch(() => {});
+      } }, RECIPE_OWNER_LABELS[o])));
+    ownerBox.hidden = !sharing();
+    const sortLabel = 'Sort recipes, now ' + RECIPE_SORT_LABELS[listView.sort];
+    clear(sortBox).appendChild(menuButton(sortBox, RECIPE_SORTS.map((s) => ({ key: s, label: (s === listView.sort ? '\u2713 ' : '') + 'Sort by ' + RECIPE_SORT_LABELS[s] })),
+      sortLabel, (s) => { listView.sort = s; shown = PAGE_SIZE; paintFilters(); paint(); sortBox.querySelector('button').focus(); },
+      { btnClass: 'btn small sort-btn', title: sortLabel, face: 'Sort' }));
   }
-  paintOwner();
   q.addEventListener('input', () => { query = q.value; shown = PAGE_SIZE; paint(); });
-  sortSel.addEventListener('change', () => { listView.sort = sortSel.value; shown = PAGE_SIZE; paint(); });
   function paint() {
     clear(listBox);
-    const mine = filterRecipeOwner(all, owner);
-    if (!mine.length) { listBox.appendChild(message(ownerEmptyText(owner))); return; }
+    const mine = filterRecipeOwner(all, curOwner());
+    if (!mine.length) { listBox.appendChild(message(ownerEmptyText(curOwner()))); return; }
     const items = sortRecipes(filterSavedItems(mine, query, listView.meal, (r) => r.name), listView.sort);
     if (!items.length) { listBox.appendChild(h('p', { class: 'sub', role: 'status' }, sentence('No recipes match your search'))); return; }
     const page = pageOf(items, shown);
@@ -125,14 +131,15 @@ export async function renderRecipes(root, ctx) {
     const more = page.more;
     if (more) listBox.appendChild(h('button', { class: 'btn show-more', type: 'button', onclick: () => { shown += PAGE_SIZE; paint(); } }, 'Show More'));
   }
+  paintFilters();
   paint();
-  const deleted = recentlyDeleted(trash, async () => { all = (await api.meals('all')).meals; paint(); });
+  const deleted = recentlyDeleted(trash, async () => { all = (await api.meals('all')).meals; paintFilters(); paint(); });
   root.appendChild(h('section', { class: 'screen recipes wide' }, h('h1', null, 'Recipes'),
     h('div', { class: 'row wrap recipes-actions' },
       h('button', { class: 'btn primary', type: 'button', onclick: ctx.newRecipe }, 'New Recipe'),
       h('button', { class: 'btn', type: 'button', onclick: ctx.importRecipe }, 'Import Recipe')),
     h('p', { class: 'sub' }, 'Tap a recipe to log or edit it. Ingredients that are not matched are not counted.'),
-    h('div', { class: 'saved-filter', role: 'search' }, q, ownerBox, filterBox, h('label', { class: 'meal-pick' }, h('span', null, 'Sort'), sortSel)),
+    h('div', { class: 'saved-filter', role: 'search' }, h('div', { class: 'row search-sort' }, q, sortBox), ownerBox, filterBox),
     status, listBox, deleted));
 }
 
