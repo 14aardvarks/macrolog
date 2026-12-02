@@ -434,9 +434,10 @@ Screens: Login, Today, Add, Recipes, Picker, Claude fallback, Settings. Bottom n
   Import, Match Ingredients and the recipe screen mark the Recipes tab; Save, Save and Continue, Cancel and Back come back to it.
 - Start screen is a per-user setting (`today`, `scan`, `search`, `ai`) fetched from /api/settings after login. Today = running macros.
 - Today: Calorie Split chart, then the Macro Nutrients heading with bars for calories, carbs, protein, fat showing `value / target (percent)`, each fill colored by percent of goal (see Bar levels below),
-- Today quick add (stale before v88, removed): the per meal Add, Scan and Search rows, `state.quickMeal`, `addMeal()` and the Add Meal
-  select are gone from the code; Today has the Add and Scan buttons above the entries. Add opens with no meal filter (see Meal Filter Removed on Add).
-  then a Micro Nutrients section (heading with a small arrow button, aria-expanded, open state saved as micros_open) with one thin bar row per
+- (Order since v94: on phones the macro bars, the meals, Micro Nutrients, then Calorie Split; see A Calmer Today.) The per meal
+  Add, Scan and Search rows are gone (v88), and so are their helpers `mealGroupsAll`, `quickLabel` and QUICK_ACTIONS (v100). Today
+  has Scan beside the title. After the macro bars comes
+  a Micro Nutrients section (heading with a small arrow button, aria-expanded, open state saved as micros_open) with one thin bar row per
   shown nutrient: `value / target unit`, Goal or Limit, a "N of M foods" note when some entries lack data, limit bars follow Bar levels below; goal bars (fiber, potassium, calcium, iron, vitamin D) stay the normal color because passing a goal is fine.
 - Bar levels (util.js `barLevel(pct)` returns `ok`, `near` or `over`; `barState(total, target)` returns `{ level, cue }` from the exact total and target, so display rounding never moves a bar): ok up to and including 75%, near above 75%, over above 100%. Fill classes `.fill.near` (orange, --bar-near) and `.fill.over` (red, --bar-over), each with light and dark values. Color is never the only cue: near shows the text Near Limit and over shows Over, in a `.cue` span next to the amount (colors --cue-near and --cue-over, chosen for text contrast), and the same word is appended to the bar's `aria-valuetext`. No target, or an unknown total (micro dash), gives ok and no cue. Applies to the four macro bars and the limit micro bars, the only goal bars in the app (the table view has none). Protein and the other macros have no limit versus target flag, so all four use the levels.
   Then entries grouped by meal, each removable and tappable to adjust. On very wide screens the micro section sits under the bars in the middle column.
@@ -447,7 +448,7 @@ Screens: Login, Today, Add, Recipes, Picker, Claude fallback, Settings. Bottom n
 - Settings has a Display section (switches saved at once, a Today View List or Table choice, chips for which micronutrients show) and micronutrient targets under Daily Goals.
 - The food form has a collapsed "More Nutrients" section (details element, open when a draft already has values) for the optional micronutrients.
 - The picker shows the shown micronutrients (fiber stays with the macros) under the macros in the same collapsible section; unknown is "-".
-- Add: search box, a Scan button (camera starts ONLY after tapping it; uses BarcodeDetector when available, otherwise show a typed barcode
+- Add (see One List on Add v91, Search as You Type v93 and Label Reading v95 for today's layout): search box, a Scan button (camera starts ONLY after tapping it; uses BarcodeDetector when available, otherwise show a typed barcode
   field with clear text), and one list (since v91, see One List on Add; the three tabs Favorites, Yesterday, Meals are gone). Quick items show last used amount and unit; tapping opens the Picker prefilled.
   Scan screen: Back button top left, no description or Stop button, the Upload a Photo button sits over the bottom center of the camera view (below the message when there is no camera), typed digits below. Leaving the screen always stops every camera track.
   Copy rules: headings and buttons use Title Case (small words a, an, and, of, to, in, on, or, the stay lowercase); full sentences end with a period, fragments, labels and chips do not.
@@ -1530,3 +1531,15 @@ GET    /api/photos/{name}  -> image/jpeg, Cache-Control "private, max-age=315360
 - Server unchanged: /api/settings still stores and answers use_last for older clients, and nothing reads it. Settings saves send
   no use_last. No new setting replaces it.
 - Tests: tests/ui/guide.test.mjs. Shell cache macrolog-shell-v99.
+
+## Spec Drift Cleared (v100, simplification phase 2, logging audit P15)
+- Removed the dead per meal quick add helpers util.js `mealGroupsAll`, `quickLabel` and QUICK_ACTIONS (unused since v88) and the
+  unused imports left in app.js and picker.js. The Frontend section now says what Today and Add show after v90 to v99: Today has
+  Scan beside the title, a one tap suggestion, meals with a Save As Recipe menu and a view link; Add has Scan Barcode, Scan Label,
+  a search as you type box, Enter Manually and My Foods links and one list. The quick add per meal is not rebuilt (it would add
+  five buttons).
+- Summary of phase 2 (v90 to v100): one tap + on every Add row, one list with Log All, Same Meal as Yesterday on Today, My Foods in
+  Add, search as you type with an Ask Claude row, a calmer Today, label reading in three taps, Enter Manually with name and
+  calories, typing an edit and 2x, a short unit wheel, and no Start From My Last Entry switch. No new settings. The recipe screens,
+  the calendar and the Settings trim are later phases.
+- Tests: tests/ui/day.test.mjs. Shell cache macrolog-shell-v100.

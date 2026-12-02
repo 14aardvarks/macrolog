@@ -4,8 +4,8 @@ import { fillMacroBar } from './chart.js';
 import { microGrid } from './micros.js';
 import { refreshControl } from './refresh.js';
 import {
-  MEALS, MEAL_LABELS, canRefresh, parseAmount, fmtNum, fmtAmount, indexFromScroll, debounce, guessMeal,
-  CUSTOM_UNIT_LABEL, CUSTOM_UNIT_MAX, servingShortcut, unitRows, CUSTOM_UNIT_HINT, CUSTOM_NO_WEIGHT, cleanUnitText, unitToSave, unitChoices, initialPick, startPreset, convertAmount, gramsFor, SERVING, PCT, amountText, amountLabel, amountValues, withValue, rowAmountText, qtyText, amountMemo, roundTo, aiMicrosText,
+  MEALS, MEAL_LABELS, canRefresh, fmtNum, indexFromScroll, debounce, guessMeal,
+  CUSTOM_UNIT_LABEL, CUSTOM_UNIT_MAX, servingShortcut, unitRows, CUSTOM_UNIT_HINT, CUSTOM_NO_WEIGHT, cleanUnitText, unitToSave, initialPick, startPreset, convertAmount, gramsFor, SERVING, PCT, amountText, amountLabel, amountValues, withValue, qtyText, amountMemo, roundTo, aiMicrosText,
 } from './util.js';
 
 const ROW = 44;

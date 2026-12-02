@@ -2,8 +2,8 @@ import { api, setUnauthorizedHandler } from './api.js';
 import { toast, settleToast } from './toast.js';
 import { h, clear, select, field, message, show, cameraIcon, sourceBadge, kcalCue, checkBlock, stickyActions } from './dom.js';
 import {
-  MEALS, MEAL_LABELS, parseDecimal, parseAmount, amountText, servingText, qtyText, amountMemo, setAmountFormat, unitLabel, fmtNum, fmtAmount, groupByMeal, mealGroupsAll, quickLabel, checkedItems, canSaveRecipe, rowAmountText, applyRowPick, draftFits, localDate, progressText, remainingText,
-  sentence, matchAmount, linePick, newRecipeDraft, recipeAddRow, recipeSetRow, stepsBack, barWidth, barState, debounce, digitsOnly, guessMeal, pctTotal, latestGuard, sortByMeal, pageOf, PAGE_SIZE, emptyText,
+  MEALS, MEAL_LABELS, parseDecimal, amountText, amountMemo, setAmountFormat, unitLabel, fmtNum, fmtAmount, groupByMeal, checkedItems, canSaveRecipe, applyRowPick, draftFits, localDate, progressText, remainingText,
+  sentence, matchAmount, linePick, newRecipeDraft, recipeAddRow, recipeSetRow, stepsBack, barWidth, barState, debounce, guessMeal, pctTotal, latestGuard, sortByMeal, pageOf, PAGE_SIZE, emptyText,
   entryKey, todayHold, holdFresh, holdTarget, DEFAULT_DISPLAY, searchAction, searchHint, aiFeature, aiFeatureOff, searchSources, LIVE_MS, liveRemote, askClaudeText,
   ownerText, sortRecipes, goalHintText, addListItems, yesterdayMeals, yesterdayTitle, plural, sameMealText, logItemsLabel, MAX_AI_TEXT, CLAUDE_CAP_NOTE, FALLBACK_TEXT, FALLBACK_FAILED,
 } from './util.js';
