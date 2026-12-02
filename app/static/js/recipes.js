@@ -1,6 +1,7 @@
 // Recipes tab: New Recipe, Import Recipe and the list of my recipes, plus one recipe's screen with Log and the edit tools
 // from Saved. Matching is optional: a recipe with unmatched ingredients opens and logs like any other.
 import { api } from './api.js';
+import { toast } from './toast.js';
 import { h, clear, field, message, show, select } from './dom.js';
 import { MEALS, MEAL_LABELS, fmtNum, pageOf, PAGE_SIZE, stepsCheck, amountMemo, SAVED_FILTERS, SAVED_FILTER_LABELS, filterSavedItems,
   RECIPE_SORTS, RECIPE_SORT_LABELS, sortRecipes, sentence, RECIPE_OWNERS, RECIPE_OWNER_LABELS, recipeOwner, filterRecipeOwner, ownerText,
@@ -12,7 +13,6 @@ import { sourceNode } from './recipeflow.js';
 import { chips, renameRecipe, deleteRecipe } from './saved.js';
 import { stepsList, stepsEditor } from './steps.js';
 import { deletedHint, deletedTitle, daysLeftText, deleteForeverConfirm, restoredText, purgedText, sortDeleted, withoutDeleted } from './trash.js';
-import { closeUndo } from './undo.js';
 import { loadPhotoConfig, photosOn, recipeImage, photoHero, recipePhotoAction } from './photo.js';
 import { showPhotoPrompt } from './photoprompt.js';
 import { summaryParts, cardChips, cardLabel, cardGridClass, cardMenuItems, menuLabel } from './recipecards.js';
@@ -34,7 +34,7 @@ function stepsSection(meal) {
       const r = stepsCheck(draft.steps);
       if (r.error) { show(status, message(r.error, 'error')); return; }
       save.disabled = true;
-      try { meal.steps = (await api.patchMeal(meal.id, { steps: r.steps })).steps; show(status, message('Steps saved.')); view(true); } catch (e) {
+      try { meal.steps = (await api.patchMeal(meal.id, { steps: r.steps })).steps; show(status, null); toast('Steps saved.'); view(true); } catch (e) {
         save.disabled = false;
         show(status, message(e.message, 'error'));
       }
@@ -89,7 +89,7 @@ export async function renderRecipes(root, ctx) {
       else if (key === 'delete') { if (await deleteRecipe(m, () => ctx.repaint())) await ctx.repaint(); else card.querySelector('.card-menu-btn').focus(); }
       else if (key.indexOf('photo-') === 0) {
         const text = await recipePhotoAction(key, m, (t) => show(status, message(t)));
-        if (text) { show(status, message(text)); paint(); menuBtn(); } else card.querySelector('.card-menu-btn').focus();
+        if (text) { show(status, null); toast(text); paint(); menuBtn(); } else card.querySelector('.card-menu-btn').focus();
       }
     } catch (e) { show(status, message(e.message, 'error')); }
   }
@@ -166,8 +166,8 @@ function recentlyDeleted(trash, restored) {
       restore.disabled = true;
       try {
         await api.restoreMeal(m.id);
-        closeUndo();
-        show(status, message(restoredText(m.name)));
+        show(status, null);
+        toast(restoredText(m.name));
         await restored();
         drop(m.id);
       } catch (e) { restore.disabled = false; show(status, message(e.message, 'error')); }
@@ -177,8 +177,8 @@ function recentlyDeleted(trash, restored) {
       forever.disabled = true;
       try {
         await api.purgeMeal(m.id);
-        closeUndo();
-        show(status, message(purgedText(m.name)));
+        show(status, null);
+        toast(purgedText(m.name));
         drop(m.id);
       } catch (e) { forever.disabled = false; show(status, message(e.message, 'error')); }
     } }, 'Delete Forever');
@@ -344,7 +344,8 @@ function shareSwitch(meal) {
     box.disabled = true;
     try {
       meal.shared = (await api.patchMeal(meal.id, { shared: want })).shared;
-      show(status, message(meal.shared ? 'Shared with other users.' : meal.mine === false ? 'Private. Only the owner can see it now.' : 'Private. Only you can see it.'));
+      show(status, null);
+      toast(meal.shared ? 'Shared with other users.' : meal.mine === false ? 'Private. Only the owner can see it now.' : 'Private. Only you can see it.');
     } catch (e) { box.checked = !want; show(status, message(e.message, 'error')); }
     box.disabled = false;
   });

@@ -1,4 +1,5 @@
 import { api, setUnauthorizedHandler } from './api.js';
+import { toast, settleToast } from './toast.js';
 import { h, clear, select, field, message, show, cameraIcon, sourceBadge, kcalCue, checkBlock } from './dom.js';
 import {
   MEALS, MEAL_LABELS, parseDecimal, parseAmount, amountText, servingText, qtyText, amountMemo, setAmountFormat, unitLabel, fmtNum, fmtAmount, groupByMeal, mealGroupsAll, quickLabel, checkedItems, canSaveRecipe, rowAmountText, applyRowPick, draftFits, localDate, progressText, remainingText,
@@ -207,6 +208,7 @@ function trackRecipeFlow(entry) {
 async function render(entry) {
   const ticket = guard.next();
   if (state.cleanup) { state.cleanup(); state.cleanup = null; }
+  settleToast();  // a change waiting on the toast (a photo removal) is sent when the screen changes
   trackRecipeFlow(entry);
   const screen = SCREENS[entry.name] || SCREENS.today;
   const key = navKey(entry);
@@ -462,7 +464,7 @@ function saveMealBox(g, status) {
       if (save.disabled) return;
       try {
         const m = await api.mealFromMeal(name.input.value.trim(), g.meal, ids, localDate());
-        show(status, message('Saved recipe "' + m.name + '".'));
+        toast('Saved recipe "' + m.name + '".');
         reset();
       } catch (err) { show(status, message(err.message, 'error')); }
     } },
@@ -892,7 +894,8 @@ async function settingsScreen(root) {
       setAmountFormat(state.settings.amount_format);
       await api.saveGoals({ kcal: k, carb_pct: v[0], protein_pct: v[1], fat_pct: v[2] });
       await api.saveMicroGoals(mt.targets);
-      show(status, message('Saved.'));
+      show(status, null);
+      toast('Saved.');
     } catch (err) { show(status, message(err.message, 'error')); }
   }
   root.appendChild(h('section', { class: 'screen wide' }, h('h1', null, 'Settings'), h('div', { class: 'two-col' },

@@ -730,7 +730,7 @@ POST   /api/entry-groups/{id}/copy {day?, meal?, amount?, unit?} -> recipe log i
 - Client: js/trash.js (pure, tests/ui/trash.test.mjs): RECIPE_PURGE_DAYS, UNDO_MS (10 s), `deleteRecipeConfirm` ("Delete This Recipe? ... moves to
   Recently Deleted for 30 days ..."), `deleteForeverConfirm`, `deletedNoticeText`, `restoredText`, `purgedText`, `deletedHint` (states the 30 day
   default), `deletedTitle`, `daysLeftText` ("12 days left", "1 day left", "Last day"), `sortDeleted`, `withoutDeleted`. js/undo.js `showUndo` is the
-  Undo notice: a fixed bar above the bottom nav (role status, polite), Undo and Dismiss, about 10 seconds, paused while hovered or focused, Escape
+  Undo notice, on the shared toast since v85 (js/toast.js, see Shared Toast and Undo): a fixed bar above the bottom nav (role status, polite), Undo and Dismiss, about 10 seconds, paused while hovered or focused, Escape
   closes it, one at a time; Undo calls restore and repaints the current screen (app.js `ctx.repaint`). Every recipe delete uses saved.js
   `deleteRecipe` (recipe screen, Saved, the x on Add's Recipes list).
 - Recipes tab: Recently Deleted (N) at the bottom, a collapsible section (details) shown only when there is something, with the hint, each
@@ -1291,3 +1291,19 @@ GET    /api/photos/{name}  -> image/jpeg, Cache-Control "private, max-age=315360
   `acceptAllText`, `previousCountText`; rowmatch.js `MATCH_ALL_MODES`, `matchAllPlan`, `moreText` and the banner helpers. The split button styles are gone.
 - Tests: tests/test_match_confident.py, tests/test_micros.py (auto_match ignored, old column kept, new databases without it), tests/ui/rowmatch.test.mjs,
   tests/ui/fullclaude.test.mjs, tests/ui/recipematch.test.mjs, tests/test_static_shell.py. Shell cache macrolog-shell-v83.
+
+## Shared Toast and Undo (v85, simplification phase 1)
+- One status bar for the whole app: js/toast.js `toast(text, opts)`. A fixed bar above the bottom nav (above a sticky action footer
+  when one shows), role status, polite, with Dismiss (x). Only one is up at a time; a new toast closes the old one. A plain notice
+  stays TOAST_MS (4 s); one with Undo or another button stays UNDO_MS (10 s); the timer pauses while hovered or focused and Escape
+  closes it. `toastMs` and `undoneText` are pure (tests/ui/toast.test.mjs).
+- opts.undo (async, returns the text to show after, else "Undone."), opts.action ({ label, run(say) }, used by the photo prompt's
+  Take Photo), opts.ms, opts.kind (a class), opts.commit: a change that waits for the toast. It runs when the bar closes without
+  Undo, when the screen changes (app.js `render` calls `settleToast`) or on pagehide; Undo drops it so nothing reaches the server.
+- Done notices go through the toast instead of a status line under the form: Saved. (Settings, Admin, the Claude key), Full Claude
+  Use is on or off, Saved recipe "x"., Steps saved., Serving size saved., Photo saved. and the photo menu results, Shared or Private,
+  Added user, Restored and Deleted for good on Recently Deleted. Errors and progress lines (Searching..., Asking Claude...) stay
+  inline next to what they are about. The Refresh Nutrients summaries stay inline (they list what was filled).
+- js/undo.js `showUndo` (recipe delete) and js/photoprompt.js `showPhotoPrompt` (15 s, Take Photo) are thin wrappers on `toast`;
+  no screen builds its own bar. trash.js `UNDO_MS` is toast.js's. Shell cache macrolog-shell-v85 (js/toast.js added).
+

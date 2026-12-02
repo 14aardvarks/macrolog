@@ -1,6 +1,7 @@
 // Serving Size: how many servings a recipe makes and its optional total yield (amount and unit). Used by the recipe
 // screen (Save Serving Size); the live mode (saved as each box changes) is kept for callers that want it.
 import { api } from './api.js';
+import { toast } from './toast.js';
 import { h, field, message, show, select } from './dom.js';
 import { fmtAmount, fmtNum, qtyText, amountMemo } from './util.js';
 import { YIELD_UNITS, servingSizeBody } from './recipeimport.js';
@@ -29,7 +30,8 @@ export function servingSizeEditor(meal, opts) {
     try {
       current = await api.patchMeal(current.id, body);
       update(current);
-      show(status, o.live ? null : message('Serving size saved.'));
+      show(status, null);
+      if (!o.live) toast('Serving size saved.');
       if (o.onSaved) o.onSaved(current);
     } catch (e) { show(status, message(e.message, 'error')); } finally { if (save) save.disabled = false; }
   }

@@ -2,6 +2,7 @@
 // the top photo of the Cooking view and the crop dialog. The math lives in js/photomath.js. Whether photos are on comes
 // from GET /api/photo-config (the admin switch Allow Photos, off by default); when off nothing here shows.
 import { api } from './api.js';
+import { toast } from './toast.js';
 import { h, svg, clear, show, message, loadImage } from './dom.js';
 import { sentence } from './util.js';
 import { placeholderTone, recipePhotoSrc, photoMenuItems, photoButtonLabel, photoLinkCheck, linkPhotoSrc } from './recipecards.js';
@@ -335,7 +336,8 @@ export function photoHero(meal, canEdit) {
       const text = await recipePhotoAction(key, meal, (t) => show(status, message(t)));
       if (!text) return;
       failed = false;
-      show(status, message(text));
+      show(status, null);
+      toast(text);
       paint(true);
     } catch (e) { show(status, message(e.message, 'error')); }
   }
@@ -364,7 +366,8 @@ export function photoSection(item, kind, canEdit, onChange) {
   async function choose() {
     try {
       if (!(await choosePhoto(item, kind, (t) => show(status, message(t))))) return;
-      show(status, message('Photo saved.'));
+      show(status, null);
+      toast('Photo saved.');
       paint(true);
       if (onChange) onChange(item.photo);
     } catch (e) { show(status, message(e.message, 'error')); }

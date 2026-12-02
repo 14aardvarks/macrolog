@@ -4,7 +4,7 @@
 import { sentence } from './util.js';
 
 export const RECIPE_PURGE_DAYS = 30;
-export const UNDO_MS = 10000;  // how long the Undo notice stays up (paused while hovered or focused)
+export { UNDO_MS } from './toast.js';  // how long the Undo notice stays up (paused while hovered or focused)
 
 // The number of days a deleted recipe is kept, from the server when it says, else the default.
 export function purgeDays(v) {

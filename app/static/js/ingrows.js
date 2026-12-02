@@ -5,6 +5,7 @@
 // the free search for that row) and, when Claude is usable, the Claude sparkle (Use Claude, one tap). Everything else sits in the
 // row's three dot menu. Every change is written at once and the recipe's totals follow live through opts.onMeal.
 import { api } from './api.js';
+import { toast } from './toast.js';
 import { h, svg, clear, field, message, show, sourceBadge, unitControl, kcalCue, checkBlock, weightTagNode } from './dom.js';
 import { unitChoices, fmtNum, sentence, amountMemo, linePick, isMeasureUnit, weightReasonLine, checkReasonLine, CLAUDE_CAP_NOTE, ESTIMATE_SOURCES, weightTag, qtyText, unitWord } from './util.js';
 import {
@@ -107,11 +108,13 @@ export function ingredientSection(meal, ctx, opts) {
       if (panel && panel.id === item.id) panel = null;
       const next = meal.items[Math.min(at, meal.items.length - 1)];
       paint(next && next.id);
-      const undo = h('button', { class: 'link-btn', type: 'button', onclick: async () => {
-        undo.disabled = true;
-        try { const { added, ...m } = await api.addMealItem(meal.id, restoreRowBody(item, at)); setMeal(m); paint(added); say(sentence('Put back ' + head)); } catch (e) { fail(e); }
-      } }, 'Undo');
-      show(status, h('p', { class: 'msg' }, sentence('Removed ' + head) + ' ', undo));
+      say('');
+      toast('Removed ' + head, { undo: async () => {  // the shared toast (js/toast.js); an error shows in the bar
+        const { added, ...m } = await api.addMealItem(meal.id, restoreRowBody(item, at));
+        setMeal(m);
+        paint(added);
+        return 'Put back ' + head;
+      } });
     } catch (e) { fail(e); }
   }
 

@@ -1,4 +1,5 @@
 import { api } from './api.js';
+import { toast } from './toast.js';
 import { h, clear, field, message, show, extLink } from './dom.js';
 import { claudeStatusLines, personalBody, personalHints, ssoView, PRICING_URL, PRICING_LINK_TEXT, PRICE_SAMPLE } from './adminutil.js';
 import { dollarText, sentence } from './util.js';
@@ -37,7 +38,7 @@ export function renderClaudeSection(ai0, useGlobal) {
         priceIn: priceIn.input.value, priceOut: priceOut.input.value }, ai);
       if (r.error) { show(status, message(r.error, 'error')); return; }
       const body = r.body;
-      if (!body) { show(status, message('Nothing to change.')); return; }
+      if (!body) { show(status, null); toast('Nothing to change.'); return; }
       await run(() => api.putAiKey(body), body.key ? 'Saved. Your key is stored and never shown again.' : 'Saved.');
     };
     const remove = h('button', { class: 'btn', type: 'button', onclick: () => run(() => api.deleteAiKey(), 'Your key was removed.') }, 'Remove Key');
@@ -54,7 +55,8 @@ export function renderClaudeSection(ai0, useGlobal) {
     try {
       ai = await call();
       paint();
-      show(status, message(okText));
+      show(status, null);
+      toast(okText);
     } catch (err) { show(status, message(err.message, 'error')); }
   }
   paint();
@@ -108,7 +110,7 @@ export function renderFullClaude(settings, ai, save) {
   box.addEventListener('change', async () => {
     const want = box.checked;
     box.disabled = true;
-    try { await save(want); show(status, message(want ? 'Full Claude Use is on.' : 'Full Claude Use is off.')); }
+    try { await save(want); show(status, null); toast(want ? 'Full Claude Use is on.' : 'Full Claude Use is off.'); }
     catch (err) { box.checked = !want; show(status, message(err.message, 'error')); }
     box.disabled = false;
   });

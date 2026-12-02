@@ -1,4 +1,5 @@
 import { api } from './api.js';
+import { toast } from './toast.js';
 import { sentence } from './util.js';
 import { h, clear, field, message, show, extLink } from './dom.js';
 import { loadPhotoConfig } from './photo.js';
@@ -88,14 +89,14 @@ function configSection(title, specs, cfg, note, opts) {
     for (const k of Object.keys(fields)) states[k] = fields[k].state;
     const r = buildChanges(specs, cfg.settings, states);
     if (r.error) { show(status, message(r.error, 'error')); return; }
-    if (!Object.keys(r.changes).length) { show(status, message('Nothing to change.')); return; }
+    if (!Object.keys(r.changes).length) { show(status, null); toast('Nothing to change.'); return; }
     try {
       const next = await api.adminSaveConfig(r.changes);
       changed();
       o.onSaved(next, 'Saved.');
     } catch (err) { show(status, message(err.message, 'error')); }
   };
-  if (note) show(status, message(note));
+  if (note) toast(note);
   return { fields, status, el: h('form', { class: 'admin-form', onsubmit: save }, nodes, o.after || null, status,
     h('button', { class: 'btn primary', type: 'submit' }, 'Save')) };
 }
@@ -179,7 +180,8 @@ function userRow(u, me, onChange) {
       changed();
       paint();
       const st = li.querySelector('.user-status');
-      if (st) show(st, message(okText || 'Saved.'));
+      if (st) show(st, null);
+      toast(okText || 'Saved.');
     } catch (err) { show(panelStatus, message(err.message, 'error')); }
   }
 
@@ -239,7 +241,8 @@ function addUserForm(onCreated) {
       form.reset();
       changed();
       onCreated(u);
-      show(status, message('Added ' + userName(u) + '.'));
+      show(status, null);
+      toast('Added ' + userName(u) + '.');
     } catch (err) { show(status, message(err.message, 'error')); }
   } }, username, name, email, pass,
   h('div', { class: 'switch-row' }, h('label', { for: 'new-admin' }, admin, h('span', null, 'Administrator'))),
