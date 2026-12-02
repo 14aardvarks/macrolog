@@ -1,14 +1,15 @@
-// Saved screen: favorites, recipes and the foods I made, with meal tags, rename, delete and edit.
+// My Foods (was Saved, v92): favorites with meal tags and the foods I made, with edit and delete. Recipes live on the Recipes tab.
 import { api } from './api.js';
-import { h, clear, field, message, show, select, sourceBadge, kcalCue } from './dom.js';
+import { h, clear, field, message, show, sourceBadge, kcalCue } from './dom.js';
 import { refreshAllControl } from './refresh.js';
-import { recipeSubText } from './recipeimport.js';
 import { backText, deletedFoodText, removedFromListsText } from './trash.js';
 import { showUndo } from './undo.js';
 import { toast } from './toast.js';
 import { loadPhotoConfig, photoThumb } from './photo.js';
-import { MEALS, MEAL_LABELS, toggleMeal, fmtNum, amountText, SAVED_FILTERS, SAVED_FILTER_LABELS, filterSavedItems, pageOf, PAGE_SIZE } from './util.js';
+import { MEALS, MEAL_LABELS, toggleMeal, fmtNum, amountText, filterSavedItems, pageOf, PAGE_SIZE } from './util.js';
+import { menuButton } from './menu.js';
 
+const ROW_MENU = { btnClass: 'row-menu-btn', wrapClass: 'row-menu' };  // a three dot menu at the end of a row
 const title = (f) => (f.brand ? f.name + ' (' + f.brand + ')' : f.name);
 
 // Toggle chips for the meals. save(meals) persists the new set, or throws.
@@ -37,16 +38,22 @@ export function foodUndo(text, name, r, again) {
   return toast(text, { undo: async () => { await api.undo(r.undo); await again(); return backText(name); } });
 }
 
+// A favorite: its meal tag chips, and a three dot menu with Remove From My Lists and Delete Food (v92, was two buttons).
 function favoriteRow(fav, again) {
   const status = h('div', { 'aria-live': 'polite' });
-  const remove = h('button', { class: 'btn', type: 'button', onclick: async () => {
-    try { const r = await api.removeFromLists(fav.food.id); await again(); foodUndo(removedFromListsText(fav.food.name), fav.food.name, r, again); } catch (e) { show(status, message(e.message, 'error')); }
-  } }, 'Remove From My Lists');
-  const del = h('button', { class: 'btn', type: 'button', onclick: async () => {
-    try { const r = await api.deleteFood(fav.food.id); await again(); foodUndo(deletedFoodText(fav.food.name), fav.food.name, r, again); } catch (e) { show(status, message(e.message, 'error')); }
-  } }, 'Delete Food');
-  return h('li', { class: 'saved-item' }, photoThumb(fav.food), h('span', { class: 'item-title' }, title(fav.food)), sourceLine(fav.food),
-    chips(fav.meals, async (m) => { await api.favoriteTags(fav.food.id, m); fav.meals = m; }, status), h('div', { class: 'row wrap' }, remove, del), status);
+  const li = h('li', { class: 'saved-item' });
+  const act = async (key) => {
+    try {
+      const name = fav.food.name;
+      if (key === 'remove') { const r = await api.removeFromLists(fav.food.id); await again(); foodUndo(removedFromListsText(name), name, r, again); }
+      if (key === 'delete') { const r = await api.deleteFood(fav.food.id); await again(); foodUndo(deletedFoodText(name), name, r, again); }
+    } catch (e) { show(status, message(e.message, 'error')); }
+  };
+  const menu = menuButton(li, [{ key: 'remove', label: 'Remove From My Lists' }, { key: 'delete', label: 'Delete Food', danger: true }],
+    'More for ' + fav.food.name, act, ROW_MENU);
+  li.append(h('div', { class: 'saved-head' }, photoThumb(fav.food), h('span', { class: 'saved-name' }, h('span', { class: 'item-title' }, title(fav.food)), sourceLine(fav.food)), menu),
+    chips(fav.meals, async (m) => { await api.favoriteTags(fav.food.id, m); fav.meals = m; }, status), status);
+  return li;
 }
 
 // Deletes at once (a soft delete: the recipe moves to Recently Deleted) and shows the Undo notice; no confirm since v86.
@@ -68,72 +75,53 @@ export function renameRecipe(rec, body, again, fail) {
   name.input.focus();
 }
 
-// One recipe with its tags, Rename, Edit Ingredients (or Match Ingredients for one still being matched) and Delete.
-// Both open the recipe screen at its Ingredients, where rows are matched in place. opts.onDeleted runs after a delete instead of again().
-export function recipeRow(rec, again, ctx, opts) {
-  const status = h('div', { 'aria-live': 'polite' });
-  const body = h('div');
-  const fail = (e) => show(status, message(e.message, 'error'));
-  const del = async () => {
-    try { if (await deleteRecipe(rec, () => (ctx.repaint ? ctx.repaint() : again()))) await (opts && opts.onDeleted ? opts.onDeleted() : again()); } catch (e) { fail(e); }
-  };
-  return h('li', { class: 'saved-item' }, h('span', { class: 'item-title' }, rec.name),
-    h('span', { class: 'item-sub' }, recipeSubText(rec, fmtNum(rec.kcal, 0))),
-    chips(rec.meals, async (m) => { await api.patchMeal(rec.id, { meals: m }); rec.meals = m; }, status),
-    h('div', { class: 'row wrap' }, h('button', { class: 'btn', type: 'button', onclick: () => renameRecipe(rec, body, again, fail) }, 'Rename'),
-      // Every recipe's ingredients are edited on its recipe screen, which keeps an imported recipe's own lines.
-      h('button', { class: 'btn', type: 'button', onclick: () => ctx.go('recipeview', { mealId: rec.id, focus: 'ingredients' }) },
-        rec.complete && !rec.skipped ? 'Edit Ingredients' : 'Match Ingredients'),
-      h('button', { class: 'btn', type: 'button', onclick: del }, 'Delete')),
-    body, status);
-}
-
+// A food I made: the row opens Edit Food; the three dot menu has Delete (v92, was Edit and Delete buttons).
 function foodRowMine(food, ctx, again) {
   const status = h('div', { 'aria-live': 'polite' });
+  const li = h('li', { class: 'item saved-mine' });
   const del = async () => {
     try { const r = await api.deleteFood(food.id); await again(); foodUndo(deletedFoodText(food.name), food.name, r, again); } catch (e) { show(status, message(e.message, 'error')); }
   };
-  return h('li', { class: 'saved-item' }, photoThumb(food), h('span', { class: 'item-title' }, title(food)),
-    h('span', { class: 'item-sub' }, amountText(food.serving_amount, food.serving_unit) + ' - ' + fmtNum(food.kcal, 0) + ' kcal', ' ', sourceBadge(food.source, true), kcalCue(food)),
-    h('div', { class: 'row wrap' }, h('button', { class: 'btn', type: 'button', onclick: () => ctx.go('editfood', { food }) }, 'Edit'),
-      h('button', { class: 'btn', type: 'button', onclick: del }, 'Delete')), status);
+  const open = () => ctx.go('editfood', { food });
+  li.append(...[photoThumb(food, open), h('button', { class: 'item-main', type: 'button', onclick: open, 'aria-label': 'Edit ' + title(food) },
+    h('span', { class: 'item-title' }, title(food)),
+    h('span', { class: 'item-sub' }, amountText(food.serving_amount, food.serving_unit) + ' - ' + fmtNum(food.kcal, 0) + ' kcal', ' ', sourceBadge(food.source, true), kcalCue(food))),
+  menuButton(li, [{ key: 'delete', label: 'Delete Food', danger: true }], 'More for ' + food.name, del, ROW_MENU), status].filter(Boolean));  // append() would print null
+  return li;
 }
 
+// My Foods (v92, shell audit P12): reached from Add (the My Foods link), not Settings. Favorites with their meal tags, and the
+// foods I made by hand or with Claude. No Recipes section (the Recipes tab already renames, retags, edits and deletes them) and no
+// meal filter; one search box filters both by name.
 export async function renderSaved(root, ctx) {
   let [data] = await Promise.all([api.saved(), loadPhotoConfig()]);
-  const view = { query: '', meal: 'all', shown: { favorites: PAGE_SIZE, recipes: PAGE_SIZE, foods: PAGE_SIZE } };
-  // Remove, delete and rename reload the data and repaint in place, so the search text and filter stay.
+  const view = { query: '', shown: { favorites: PAGE_SIZE, foods: PAGE_SIZE } };
+  // Remove and delete reload the data and repaint in place, so the search text stays.
   const again = async () => { data = await api.saved(); paint(); };
-  const q = h('input', { type: 'search', placeholder: 'Search saved items', 'aria-label': 'Search saved items', autocomplete: 'off', enterkeyhint: 'search' });
-  const mealSel = select(SAVED_FILTERS.map((m) => ({ value: m, label: SAVED_FILTER_LABELS[m] })), 'all', { 'aria-label': 'Meal' });
+  const q = h('input', { type: 'search', placeholder: 'Search my foods', 'aria-label': 'Search my foods', autocomplete: 'off', enterkeyhint: 'search' });
   const lists = h('div');
   const bulk = refreshAllControl(() => data.foods, again);  // one node, so its summary survives repaints
-  const reset = () => { view.shown = { favorites: PAGE_SIZE, recipes: PAGE_SIZE, foods: PAGE_SIZE }; paint(); };
-  q.addEventListener('input', () => { view.query = q.value; reset(); });
-  mealSel.addEventListener('change', () => { view.meal = mealSel.value; reset(); });
+  q.addEventListener('input', () => { view.query = q.value; view.shown = { favorites: PAGE_SIZE, foods: PAGE_SIZE }; paint(); });
 
   // key names the section. all is the unfiltered list, rows builds the nodes for the visible page.
-  const section = (key, name, all, text, rows, empty, tagged, extra) => {
-    const items = filterSavedItems(all, view.query, tagged ? view.meal : 'all', text);  // My foods have no tags
+  const section = (key, name, all, text, rows, empty, extra) => {
+    const items = filterSavedItems(all, view.query, 'all', text);
     const page = pageOf(items, view.shown[key]);
-    const filtering = view.query.trim() !== '' || (tagged && view.meal !== 'all');
     return h('div', null, h('h2', null, name), extra,
-      items.length ? h('ul', { class: 'list' }, rows(page.items)) : h('p', { class: 'sub' }, all.length && filtering ? 'Nothing matches.' : empty),
+      items.length ? h('ul', { class: 'list' }, rows(page.items)) : h('p', { class: 'sub' }, all.length && view.query.trim() ? 'Nothing matches.' : empty),
       page.more ? h('button', { class: 'btn', type: 'button', onclick: () => { view.shown[key] += PAGE_SIZE; paint(); } }, 'Show More') : null);
   };
   function paint() {
     clear(lists).append(
-      section('favorites', 'Favorites', data.favorites, (f) => title(f.food), (p) => p.map((f) => favoriteRow(f, again)), 'No favorites yet.', true),
-      section('recipes', 'Recipes', data.recipes, (r) => r.name, (p) => p.map((r) => recipeRow(r, again, ctx)), 'No recipes yet.', true),
-      section('foods', 'My Foods', data.foods, (f) => title(f), (p) => p.map((f) => foodRowMine(f, ctx, again)), 'Foods you create by hand or with Claude appear here.', false, bulk.el));
+      section('favorites', 'Favorites', data.favorites, (f) => title(f.food), (p) => p.map((f) => favoriteRow(f, again)), 'No favorites yet. Tap the star on a food to add one.'),
+      section('foods', 'Foods You Made', data.foods, (f) => title(f), (p) => p.map((f) => foodRowMine(f, ctx, again)), 'Foods you create by hand or with Claude appear here.', bulk.el));
     bulk.update();
   }
   paint();
   root.appendChild(h('section', { class: 'screen saved' },
     h('div', { class: 'bar' }, h('button', { class: 'btn ghost', type: 'button', onclick: ctx.back }, 'Back')),
-    h('h1', null, 'Saved'),
-    h('p', { class: 'sub' }, 'Meal tags put a favorite or recipe first on Add at that meal. Add never hides one.'),
-    h('div', { class: 'saved-filter', role: 'search' }, q, h('label', { class: 'meal-pick' }, h('span', null, 'Meal'), mealSel)),
-    h('p', { class: 'sub' }, 'The meal filter applies to favorites and recipes.'),
+    h('h1', null, 'My Foods'),
+    h('p', { class: 'sub' }, 'Meal tags put a favorite first on Add at that meal.'),
+    h('div', { class: 'saved-filter', role: 'search' }, q),
     lists));
 }

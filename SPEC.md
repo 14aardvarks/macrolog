@@ -526,7 +526,7 @@ Screens: Login, Today, Add, Recipes, Picker, Claude fallback, Settings. Bottom n
   leaves at once when nothing changed; otherwise it asks "Discard Changes?" and writes the snapshot back (restoreBody: one bulk PATCH for
   the rows, PATCH servings and yield) before leaving. Leaving by the bottom nav or the browser back keeps the changes. Accepted Claude
   estimates stay as foods. Recipes on the Recipes tab, Add and Saved show "N of M matched" for partial recipes and open and log like complete ones; the recipe screen and the Add checklist add the quiet sentence "N ingredients are not counted.".
-- Saved (Settings, then Saved): Favorites, Recipes and My foods lists with meal tag chips, rename, delete, recipe item editing, Remove From My Lists, and the food form for My foods.
+- Saved (Settings, then Saved; since v92 My Foods, opened from Add, without the Recipes section or the Meal filter, see My Foods in Add): Favorites, Recipes and My foods lists with meal tag chips, rename, delete, recipe item editing, Remove From My Lists, and the food form for My foods.
   Refresh Nutrients (js/refresh.js), each button using the Search Only or Search Then Claude choice saved in Settings, Display (issue #43), is a button in the food edit form (shown for every edited food, with a hint when it has no barcode) and in the picker (only when the food can be looked up and has a blank nutrient); it fills the blank boxes and never overwrites. My Foods also has Refresh All Missing, at most 10 foods per tap, one after another, stopping at a rate limit, with a summary of how many were done and how many are left.
   Refresh logged foods (refreshLoggedControl in js/refresh.js): Today has a Refresh Nutrients button under Micro Nutrients (the logged foods of the viewed day, hidden when nothing needs it) and Settings has Refresh All Logged Foods (every food ever logged). Both take ids from /api/foods/missing-nutrients, say how many foods will be checked, run at most 10 per tap one after another, stop at once on a 429 with a rate limit message, skip foods without a source, remember which foods were already checked this visit so tapping again continues, and report foods checked, values filled and foods left. Today repaints after a batch.
   A search box filters all three sections by name (every word must match, case ignored). The Meal filter (All, Breakfast, Lunch, Dinner, Snack, Dessert, Untagged) uses the tags and applies to Favorites and Recipes only, strictly (an untagged item is not shown under a meal here). Each section shows 20 items with a Show More button. Remove and delete reload in place, so the search and filter stay.
@@ -1417,3 +1417,15 @@ GET    /api/photos/{name}  -> image/jpeg, Cache-Control "private, max-age=315360
   ("Log 3 Items"). One tap is Log All for that meal; Today repaints and the toast offers Undo (which repaints again). It costs one
   GET /api/quick/yesterday only while that meal is empty.
 - Tests: tests/test_quick_log.py, tests/ui/quicklog.test.mjs. Shell cache macrolog-shell-v91.
+
+## My Foods in Add (v92, simplification phase 2, shell audit P12)
+- Saved becomes My Foods and belongs to Add: a quiet My Foods link under Add's search box opens it (Settings no longer has the
+  Saved heading or Open Saved). Route `saved` now has the URL #/add/my-foods and marks the Add tab; #/saved still opens it
+  (js/routes.js, two rows with the name saved, the first one formats). Edit Food (`editfood`) marks Add too.
+- The Recipes section is gone (it repeated the Recipes tab, which renames, retags, edits and deletes recipes), and so is the Meal
+  filter select and its hint (only favorites have tags now). One search box ("Search my foods") filters both sections by name.
+- Favorites: name, source and thumbnail on one line with a three dot menu (menu.js `menuButton`, classes .row-menu and
+  .row-menu-btn) holding Remove From My Lists and Delete Food (danger), then the meal tag chips. Foods You Made (was My foods): the
+  row opens Edit Food, and its three dot menu holds Delete Food. Both still act at once with Undo; Refresh All Missing stays.
+  saved.js `recipeRow` is gone; `chips`, `renameRecipe`, `deleteRecipe` and `foodUndo` stay for the recipe screens and the food form.
+- Tests: tests/ui/routes.test.mjs, tests/ui/quicklog.test.mjs. Shell cache macrolog-shell-v92.

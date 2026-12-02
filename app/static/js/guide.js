@@ -58,8 +58,10 @@ export const GUIDE = [
   { heading: 'Favorites', bullets: [
     'Tap the star on a food to add or remove it.',
   ] },
-  { heading: 'Saved and Meal Tags', bullets: [
-    'Settings, then Saved, lets you tag, rename, edit and delete.',
+  { heading: 'My Foods and Meal Tags', bullets: [
+    'Add, then My Foods, lists your favorites and the foods you made.',
+    'Tag favorites there. Tap a food you made to edit it.',
+    'The three dot button on a row removes or deletes it.',
     'Delete Food hides a food from your lists. Past log entries and recipes keep it.',
     'Nothing asks first. Undo in the notice puts the food back in your lists.',
     'Logging, favoriting or scanning a deleted food brings it back.',

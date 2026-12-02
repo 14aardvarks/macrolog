@@ -16,12 +16,13 @@ export const ROUTES = [
   { name: 'recipeview', path: ['recipes', ':id'], key: 'mealId', tab: 'recipes' },
   { name: 'cooking', path: ['recipes', ':id', 'cooking'], key: 'mealId', tab: 'recipes' },
   { name: 'settings', path: ['settings'], tab: 'settings' },
-  { name: 'saved', path: ['saved'], tab: 'settings' },
+  { name: 'saved', path: ['add', 'my-foods'], tab: 'add' },  // My Foods (v92): part of Add, no longer of Settings
+  { name: 'saved', path: ['saved'], tab: 'add' },  // the old address still opens it
   { name: 'admin', path: ['admin'], tab: 'settings' },
 ];
 
 // The tab of screens without a URL of their own; every other screen belongs to Add.
-const TAB_OF = { editfood: 'settings', import: 'recipes', importreview: 'recipes', match: 'recipes', recipe: 'recipes' };
+const TAB_OF = { editfood: 'add', import: 'recipes', importreview: 'recipes', match: 'recipes', recipe: 'recipes' };
 
 export const tabOf = (name) => {
   const r = ROUTES.find((x) => x.name === name);

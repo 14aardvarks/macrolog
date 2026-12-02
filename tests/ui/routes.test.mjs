@@ -13,6 +13,8 @@ test('parseRoute reads every route in the table', () => {
   assert.deepEqual(parseRoute('#/recipes/5/cooking'), { name: 'cooking', params: { mealId: 5 } });
   assert.deepEqual(parseRoute('#/settings'), { name: 'settings', params: {} });
   assert.deepEqual(parseRoute('#/saved'), { name: 'saved', params: {} });
+  assert.deepEqual(parseRoute('#/add/my-foods'), { name: 'saved', params: {} });
+  assert.equal(formatRoute('saved', {}), '#/add/my-foods');
   assert.deepEqual(parseRoute('#/admin'), { name: 'admin', params: {} });
 });
 
@@ -78,9 +80,9 @@ test('startRoute: no hash uses the start screen, an unknown one opens Today', ()
 
 test('tabOf follows the route table, flows and Add', () => {
   for (const r of ROUTES) assert.equal(tabOf(r.name), r.tab);
-  assert.equal(tabOf('saved'), 'settings');
+  assert.equal(tabOf('saved'), 'add');  // My Foods is part of Add since v92
   assert.equal(tabOf('admin'), 'settings');
-  assert.equal(tabOf('editfood'), 'settings');
+  assert.equal(tabOf('editfood'), 'add');
   assert.equal(tabOf('match'), 'recipes');
   assert.equal(tabOf('import'), 'recipes');
   assert.equal(tabOf('scan'), 'add');

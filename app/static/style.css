@@ -792,3 +792,14 @@ body.has-undo main { padding-bottom: 96px; }  /* room to scroll the last rows ab
 .suggest { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin: 8px 0; padding: 8px 12px;
   border: 1px solid var(--line); border-radius: 12px; background: var(--card); }
 .suggest .btn { flex: none; }
+
+/* My Foods rows (v92): a three dot menu at the end of the row instead of two or three buttons */
+.row-menu { position: relative; flex: none; }
+.row-menu-btn { width: 44px; height: 44px; display: flex; align-items: center; justify-content: center; border: 0; border-radius: 10px;
+  background: transparent; color: var(--muted); cursor: pointer; }
+.row-menu-btn:hover, .row-menu-btn[aria-expanded=true] { background: var(--track); color: var(--text); }
+.saved-item.menu-open, .saved-mine.menu-open { position: relative; z-index: 5; }
+.saved-head { display: flex; align-items: center; gap: 8px; }
+.saved-name { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.saved-head .photo-thumb { position: static; }
+.add-links { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: -4px 0 8px; }

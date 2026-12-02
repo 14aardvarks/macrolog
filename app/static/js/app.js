@@ -655,6 +655,7 @@ function addScreen(root, params) {
       h('button', { class: 'btn primary scan-btn', type: 'button', onclick: () => go('scan', { autostart: true }) }, cameraIcon(), 'Scan Barcode')),
     h('form', { class: 'row add-search', role: 'search', onsubmit: (e) => { e.preventDefault(); liveSearch.cancel(); search(true); } },
       q, h('button', { class: 'btn', type: 'submit' }, 'Search')),
+    ing ? null : h('div', { class: 'add-links' }, h('button', { class: 'link-btn', type: 'button', onclick: () => go('saved') }, 'My Foods')),
     srcPick, srcNote,
     tabBar, h('div', { class: tabBar ? 'tab-list' : 'one-list' }, listBox)));
   if (state.source === 'ai' && state.claude) q.value = state.claude.text;  // back from the draft: the estimate is still here, no second request
@@ -949,8 +950,6 @@ async function settingsScreen(root) {
     h('h2', null, 'Claude'),
     renderFullClaude(s, ai, async (on) => { state.settings = { ...state.settings, ...(await api.saveSettings({ full_claude: on })) }; dispSec.repaintRefresh(); }),
     ai ? renderClaudeSection(ai, me.use_global_ai) : h('p', { class: 'sub' }, 'Claude status is not available.'),
-    h('h2', null, 'Saved'), h('p', { class: 'sub' }, 'Favorites, recipes and your own foods, with meal tags.'),
-    h('button', { class: 'btn', type: 'button', onclick: () => go('saved') }, 'Open Saved'),
     h('p', { class: 'sub' }, 'Fill blank nutrients of every food you have logged from where it came from. It never changes values that are already there.'),
     refreshLoggedControl({ scope: 'all', label: 'Refresh All Logged Foods', load: (claude) => api.missingNutrients(null, claude) }).el,
     renderSignIn(cfg, me),
