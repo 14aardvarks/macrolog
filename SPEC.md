@@ -1812,3 +1812,78 @@ GET    /api/photos/{name}  -> image/jpeg, Cache-Control "private, max-age=315360
 - Tests: tests/ui/audit2.test.mjs, recipeimport.test.mjs, recipeurl.test.mjs, rowmatch.test.mjs, cooking.test.mjs,
   tests/test_recipe_ai.py, test_recipe_url.py, test_match_confident.py, test_recipe_first.py, test_cooked_weight.py, test_core.py,
   test_recipe_share.py, test_main.py, tests/test_static_shell.py. Shell cache macrolog-shell-v107.
+
+## Describe (v108, the AI first way to log a meal)
+- Goal: the fastest way to log a whole meal (layout after the user's reference screens of another app, in our own look). Add shows a Describe tile beside Scan Barcode and Scan Label (three equal tiles,
+  .add-scan.tiles; not in the ingredient finder), shown while typed Claude search is usable for the user (aiFeature lookup). Nothing
+  else on Add or Today moved; the Today and Add navigation restructure is a later phase.
+- Screen `describe` (js/describe.js `renderDescribe`, route #/add/describe, tab Add): a bottom sheet (.describe-sheet over a
+  .describe-backdrop that closes it, a grip, Close x) titled Describe with the line "Type or say what you ate.", a labeled Meal
+  Description textarea (#describe-box, maxlength 500, util.js DESCRIBE_MAX) with a live count (`describeCount` "107 / 500"), a clear x
+  inside the box while it holds text, a mic button only where `speechCtor(window)` finds SpeechRecognition or webkitSpeechRecognition
+  (interimResults and continuous; `joinSpeech` puts what is heard, interim words included, after the text typed before, within 500;
+  a second tap or the browser's end stops it; a blocked microphone says so), a helper sentence and one big See My Results button,
+  disabled while the box is empty (`describeReady`). A sentence or one food per line both work (the server keeps the lines). Ctrl or
+  Cmd Enter sends. While the one request runs the box is read only, the button says Working... with a Cancel button
+  (AbortController) and a calm status line with three pulsing dots (still under reduced motion). Leaving cancels it. Errors stay
+  inline and keep the text. The text lives in module state and sessionStorage (macrolog-describe), so Back and a reload keep it;
+  sign out clears it.
+- Screen `describeresult` (Item Log, `renderDescribeResult`, no URL of its own): a totals row at the top (Calories, Protein, Carbs,
+  Fat, big numbers, `describeTotals`) that follows every change, the quoted text, "Adding to ..." on another day, Claude's warnings,
+  then one block per food (.dcard): a photo when the food has one, else its initial; the name; the brand, else Generic (a database
+  food), Your food or Your recipe (`describeSource`), with an Estimated tag for Claude's numbers (`describeTag`); calories, protein and
+  the amount on the right (`describeAmount`: "1 scoop", "2 scoops", "100 g (2 eggs)", the said wording only while it still fits);
+  then a Portion row: an amount box (parseAmount; typing updates the block and the totals at once), a unit chip (a select of the
+  item's `units`, the chosen one named for the amount with `unitName`: 1 scoop, 2 scoops, never 1 scoops; a new unit keeps the same
+  quantity, `describeConvert`, 46 g becomes 1 scoop), Swap and x. Numbers come from `describeCompute`: per_serving times amount times
+  the unit's servings, the same math the server logs with. x removes a block at once with Undo on the toast. Swap (ctx.swapDescribed)
+  opens the ingredient finder titled Swap Food with the words searched; + Add Foods opens it titled Add Food and appends. Every way
+  the finder picks a food (search, Scan Barcode, Enter Manually, Ask Claude) reaches the picker route, which in this mode runs app.js
+  `swapBack`: describe.js `describeSwap` asks POST /api/describe/item and puts the item in place (or at the end), then goes back past
+  the finder to the same list, everything else intact. The sticky footer holds the Meal select (the meal the text named, else the
+  Default Meal or time of day, `describeMeal`) and Log Items (N) (`logItemsCount`). Log Items sends `describeBody` to POST
+  /api/entries/batch for viewDay() (the calendar's day), clears the text, leaves both screens for Today and shows `loggedAllText`
+  with Undo (POST /api/undo with the batch token, then Today repaints).
+- POST /api/describe/item {food_id, amount?, unit?, grams?, said?} (no Claude, no cost): one item for that food, its amount from the
+  user's own count on the food's own unit, else the amount and unit, else the grams, else core.last_pick; source yours (made,
+  favorite or logged), estimate (another Claude food) or database.
+- Server POST /api/describe (app/describe.py) {text (trimmed, 1..500), meal?, day?}: 400 on a bad body before anything else, then
+  403 when ai_allow_lookup is off, 503 no key, 429 at the cap, 502 upstream or an unreadable reply, 422 "Claude found no food in that
+  text." when nothing usable came back (the usage row stays). One ai._ask request (same key resolution, reservation, release_once,
+  usage row and cost fields), forced tool record_foods (strict, no union typed parameters at all): foods[] of name, search_name,
+  brand, branded, amount, unit (enum g kg oz lb ml l floz cup tbsp tsp), grams, said (the user's own wording of a converted amount),
+  kcal, protein, carbs, fat, fiber for that amount, meal (a meal or none), recipe_name ("" or an exact name from <recipes>) and
+  servings (0 unless a recipe was counted in servings). The prompt carries recipe_ai.TYPICAL_WEIGHTS, the user's recipe names
+  (own last edited first, then shared, at most 200) in <recipes> and the text in <meal>, one line per line typed (`meal_lines`),
+  both as data, and asks for each named food once. clean_food drops junk rows, turns a stray unit into Claude's grams and bounds
+  every number; `dedupe` drops a second entry for the same food and amount (one mention of chocolate protein powder never lists
+  twice); at most 25 foods (a warning), a reply cut off at max_tokens warns.
+- A count in the user's own word (said "1 scoop", "3 slices", `said_count`) goes on the food's own unit when the food knows it
+  exactly (`said_fit`: 1 scoop of a product whose label serving is a scoop logs that scoop, never a grams guess), and Claude's
+  estimate of such a food has that word as its serving ("1 scoop (32 g)"). Every item carries `units` ([{unit, label, servings per
+  one}], without percent, estimate only units, lb, kg and l, serving on a weight or volume label, unless in use; a recipe's portions
+  with servings = 1 / whole) and `per_serving` (the food's label values, a recipe's whole totals).
+- Resolution per food (describe.resolve), best first: a named recipe I can see with something matched (recipe_item: servings when
+  counted, else the described unit when it is one of the recipe's portions, else the grams on the cooked weight, else 1 serving;
+  nutrition is totals times the share), the food logged last time for the same words (table describe_picks(user_id, key, food_id,
+  used_at), key = ingredients.key of brand and search name), my own food with the same name (recipe_ai.own_foods, pick_best
+  class 2), an earlier recipe's match (recipe_ai.previous_matches); then recipe_ai.find_candidates (local, USDA, Open Food Facts; a
+  branded food searches brand and name and must carry the brand's words) filtered to the same name (class 2, branded class 1 or 2)
+  in pick_best order. Every food must reach the amount (`fit`: the described unit exactly, else the grams exactly, else an estimated
+  conversion) and agree with Claude's calories (`agrees`: within 1.6 times or 60 kcal; a remembered pick within 3 times or 150), so
+  1 cup of raw rice (577 kcal) never stands for cooked (205). A chosen remote food is saved and its portions read. Else Claude's own
+  estimate: a new food draft (source ai, one serving being what was eaten, serving_g the grams, label "16 fl oz (480 g)"), not saved.
+  Each item: id, kind food or recipe, name (without the brand, which the food carries), said, food (saved, or the draft without id), meal_id, portions, amount, unit, nutrition
+  {kcal, protein, carbs, fat, fiber}, source recipe, yours, database or estimate, confidence high, high, medium or low, estimated,
+  conversion_estimated, key, meal, described (Claude's name) and claude (its own amount, unit, grams and numbers). The reply's meal
+  is the meal the text names (Claude's most named, else a meal word in the text, brunch is breakfast and supper dinner) with
+  meal_from text, else the given meal (meal_from given), else null.
+- POST /api/entries/batch (core.py) {day?, meal?, items: 1..50 of {food_id | food (a new ai or custom food, saved with created_by)
+  | meal_id, amount?, unit?, meal?, key?}}: one transaction, all or nothing ("item 2: ..." on the first bad one). A food logs at its
+  amount and unit (none: core.last_pick, like POST /api/entries), a recipe through core.log_recipe (shared with POST
+  /api/meals/{id}/log, one recipe log of that portion). key remembers the food for that description (describe.remember). Answers
+  {day, entries, groups, foods, count, kcal, undo}. Undo kind logged (core.UNDO_KINDS): POST /api/undo removes those entries and
+  recipe logs (core.delete_rows, shared with POST /api/entries/delete) and hides a food the batch created when nothing else uses it;
+  answers {undone: logged, removed}.
+- Guide section Describe a Meal; README Features. Tests: tests/test_describe.py, tests/ui/describe.test.mjs, tests/test_static_shell.py.
+  Shell cache macrolog-shell-v108 with /js/describe.js.

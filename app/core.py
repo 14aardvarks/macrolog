@@ -879,7 +879,7 @@ def delete_entry(entry_id: int, user: CurrentUser):
 # old one), or a food's lists (favorite, meal tags, hidden, deleted). Old tokens are dropped whenever a new one is made.
 
 UNDO_KEEP_HOURS = 24
-UNDO_KINDS = ("entries", "food")
+UNDO_KINDS = ("entries", "food", "logged")  # logged: a batch log (v108), undone by removing it
 
 
 def stash(c, uid: int, kind: str, payload: dict) -> str:
@@ -957,6 +957,8 @@ def undo(user: CurrentUser, body: dict = Body(...)):
         p = json.loads(row["payload"])
         if row["kind"] == "entries":
             return {"undone": "entries", "restored": put_entries(c, uid, p)}
+        if row["kind"] == "logged":
+            return {"undone": "logged", "removed": unlog(c, uid, p)}
         put_food_lists(c, uid, p)
         return {"undone": "food", "food_id": p["food_id"]}
 
@@ -1228,20 +1230,108 @@ def delete_entries(user: CurrentUser, body: dict = Body(...)):
         raise bad("ids and group_ids must be lists")
     ids = sorted({whole_id(i, "ids") for i in ids})
     gids = sorted({whole_id(i, "group_ids") for i in gids})
-    uid = user["id"]
-    n = 0
     with db.conn() as c:
-        if ids:
-            marks = ",".join("?" * len(ids))
-            touched = {r["group_id"] for r in c.execute(f"SELECT group_id FROM entries WHERE user_id=? AND id IN ({marks})", (uid, *ids))}
-            n += c.execute(f"DELETE FROM entries WHERE user_id=? AND id IN ({marks})", (uid, *ids)).rowcount
-            for g in touched:
-                drop_empty_group(c, g)
-        if gids:
-            marks = ",".join("?" * len(gids))
-            n += c.execute(f"DELETE FROM entries WHERE user_id=? AND group_id IN ({marks})", (uid, *gids)).rowcount
-            c.execute(f"DELETE FROM entry_groups WHERE user_id=? AND id IN ({marks})", (uid, *gids))
-    return {"deleted": n}
+        return {"deleted": delete_rows(c, user["id"], ids, gids)}
+
+
+def delete_rows(c, uid: int, ids, gids) -> int:
+    """Remove my entries (ids) and recipe logs (group_ids); others' rows and rows already gone are skipped. Returns rows removed."""
+    n = 0
+    if ids:
+        marks = ",".join("?" * len(ids))
+        touched = {r["group_id"] for r in c.execute(f"SELECT group_id FROM entries WHERE user_id=? AND id IN ({marks})", (uid, *ids))}
+        n += c.execute(f"DELETE FROM entries WHERE user_id=? AND id IN ({marks})", (uid, *ids)).rowcount
+        for g in touched:
+            drop_empty_group(c, g)
+    if gids:
+        marks = ",".join("?" * len(gids))
+        n += c.execute(f"DELETE FROM entries WHERE user_id=? AND group_id IN ({marks})", (uid, *gids)).rowcount
+        c.execute(f"DELETE FROM entry_groups WHERE user_id=? AND id IN ({marks})", (uid, *gids))
+    return n
+
+
+# ---------- Log All from Describe (v108) ----------
+# POST /api/entries/batch logs several foods and recipes in one transaction (all or nothing) and answers one undo token. Undo of
+# a log (kind "logged") removes what the batch made, and hides a food the batch created when nothing else uses it.
+
+BATCH_MAX = 50
+BATCH_KEYS = {"food_id", "food", "meal_id", "amount", "unit", "meal", "key"}
+KEY_MAX = 200
+
+
+def batch_item(c, user: dict, it, day: str, meal, made: dict) -> None:
+    """Log one batch item into made (entries, groups, foods, remember). Raises 400 on a bad item."""
+    uid = user["id"]
+    if not isinstance(it, dict) or set(it) - BATCH_KEYS:
+        raise bad("must be an object with food_id, food or meal_id, amount and unit")
+    kinds = [k for k in ("food_id", "food", "meal_id") if it.get(k) is not None]
+    if len(kinds) != 1:
+        raise bad("give exactly one of food_id, food or meal_id")
+    m = pick(it["meal"], MEALS, "meal", nullable=True) if "meal" in it else meal
+    if kinds[0] == "meal_id":
+        row = visible_meal(c, uid, whole_id(it["meal_id"], "meal_id"))
+        portion = {k: it[k] for k in ("amount", "unit") if k in it}
+        made["groups"].append(log_recipe(c, user, row, day, m, portion)[0])
+        return
+    if kinds[0] == "food":
+        if not isinstance(it["food"], dict):
+            raise bad("food must be an object")
+        food = save_food(c, {**normalize_food(it["food"], ("ai", "custom")), "source_id": None})
+        c.execute("UPDATE foods SET created_by=? WHERE id=? AND created_by IS NULL", (uid, food["id"]))
+        made["foods"].append(food["id"])
+    else:
+        food = need_food(c, whole_id(it["food_id"], "food_id"), uid)
+    if "amount" not in it and "unit" not in it:
+        amount, unit = last_pick(c, uid, food)
+    else:
+        amount, unit = check_amount_unit(food, it.get("amount"), it.get("unit"))
+    made["entries"].append(log_entry(c, uid, food, amount, unit, day, m)["id"])
+    key = it.get("key")
+    if key is not None:
+        if not isinstance(key, str) or len(key) > KEY_MAX:
+            raise bad(f"key must be text of at most {KEY_MAX} characters")
+        made["remember"].append((key, food["id"]))
+
+
+@router.post("/entries/batch")
+def batch_entries(user: CurrentUser, body: dict = Body(...)):
+    """{day?, meal?, items: [{food_id | food (a new Claude or custom food) | meal_id, amount, unit, meal?, key?}] (1..50)} logs every
+    item on day in one transaction: a food at its amount and unit (none: the last amount, like POST /api/entries), a recipe as one
+    recipe log of that portion (like POST /api/meals/{id}/log). key (Describe) remembers the food for that description. Answers
+    {day, entries, groups, foods, count, kcal, undo}; POST /api/undo with the token removes all of it."""
+    day = day_str(body.get("day"))
+    meal = pick(body.get("meal"), MEALS, "meal", nullable=True)
+    items = body.get("items")
+    if not isinstance(items, list) or not items:
+        raise bad("items must be a non-empty list")
+    if len(items) > BATCH_MAX:
+        raise bad(f"Log at most {BATCH_MAX} items at a time")
+    uid = user["id"]
+    made: dict = {"entries": [], "groups": [], "foods": [], "remember": []}
+    with db.conn() as c:
+        for i, it in enumerate(items, 1):
+            try:
+                batch_item(c, user, it, day, meal, made)
+            except HTTPException as e:  # nothing is kept: the connection closes without a commit
+                raise HTTPException(e.status_code, f"item {i}: {e.detail}")
+        if made["remember"]:
+            from . import describe  # the Describe memory lives with Describe
+            for key, fid in made["remember"]:
+                describe.remember(c, uid, key, fid)
+        ids, gids = made["entries"], made["groups"]
+        kcal = c.execute(f"SELECT COALESCE(SUM(kcal),0) AS k FROM entries WHERE user_id=? AND (id IN ({','.join('?' * len(ids)) or 'NULL'}) "
+                         f"OR group_id IN ({','.join('?' * len(gids)) or 'NULL'}))", (uid, *ids, *gids)).fetchone()["k"]
+        token = stash(c, uid, "logged", {"ids": ids, "group_ids": gids, "foods": made["foods"]})
+    return {"day": day, "entries": ids, "groups": gids, "foods": made["foods"], "count": len(ids) + len(gids), "kcal": r1(kcal), "undo": token}
+
+
+def unlog(c, uid: int, p: dict) -> int:
+    """Undo of a batch log: its entries and recipe logs go, and a food it created is hidden when nothing else uses it."""
+    n = delete_rows(c, uid, [i for i in p.get("ids") or [] if isinstance(i, int)], [i for i in p.get("group_ids") or [] if isinstance(i, int)])
+    for fid in p.get("foods") or []:
+        c.execute(f"UPDATE foods SET deleted=1 WHERE id=? AND created_by=? AND NOT {IN_USE.replace('f.id', 'foods.id')} "
+                  "AND id NOT IN (SELECT food_id FROM favorites)", (fid, uid))
+    return n
 
 
 # ---------- goals, settings and the day view ----------
@@ -2745,25 +2835,33 @@ def log_meal(meal_id: int, user: CurrentUser, body: dict | None = Body(None)):
     day, meal = day_str(body.get("day")), pick(body.get("meal"), MEALS, "meal", nullable=True)
     with db.conn() as c:
         row = visible_meal(c, user["id"], meal_id)  # my recipe, or one shared with me: the entries are mine, the recipe is not changed
-        mine = row["user_id"] == user["id"]
-        need_matched(c, row)
-        md = meal_dict(c, row, user)
-        # amount and unit: how much of the recipe (servings, pct of the recipe, or a yield unit), as a share of the whole.
-        # With items (the checklist) they only name the portion of the recipe log; without either it is the whole recipe.
-        given = "amount" in body or "unit" in body
-        frac = recipe_fraction(md, body.get("amount"), body.get("unit")) if given else None
-        if body.get("items") is not None:  # the client's checklist replaces the saved items
-            items = parse_items(c, body["items"], user["id"])
-        else:
-            items = [(need_food(c, i["food_id"], user["id"]), i["amount"] if frac is None else round(i["amount"] * frac, 4), i["unit"]) for i in
-                     c.execute("SELECT * FROM meal_items WHERE meal_id=? AND food_id IS NOT NULL AND skipped=0 AND needs_check=0 "
-                                 "ORDER BY position, id", (row["id"],))]
-        if meal:  # logging a recipe with a meal counts toward that meal, and tags it when it is mine
-            count_log(c, user["id"], meal_id, meal)
-        amount, unit = (float(body["amount"]), body["unit"]) if given else (md["servings"], units.SERVING)
-        gid = new_group(c, user["id"], day, meal, meal_id, row["name"], amount, unit, 1.0 if frac is None else frac, md["portions"])
-        entries = [log_entry(c, user["id"], f, a, u, day, meal, gid, revive=mine) for f, a, u in items]
-        return {"entries": entries, "group": group_out(c, user["id"], gid), "photo_prompt": photo_prompt_due(c, row, mine)}
+        gid, entries = log_recipe(c, user, row, day, meal, body)
+        return {"entries": entries, "group": group_out(c, user["id"], gid), "photo_prompt": photo_prompt_due(c, row, row["user_id"] == user["id"])}
+
+
+def log_recipe(c, user: dict, row, day: str, meal, body: dict) -> tuple[int, list]:
+    """Log a recipe I can see as one recipe log (entry_groups row plus one entry per counted ingredient). body: amount and unit
+    (one of the recipe's portions units, a share of the whole) and optional items (the checklist). Returns (group id, entries).
+    Used by POST /api/meals/{id}/log and POST /api/entries/batch (Describe, v108)."""
+    mine = row["user_id"] == user["id"]
+    need_matched(c, row)
+    md = meal_dict(c, row, user)
+    # amount and unit: how much of the recipe (servings, pct of the recipe, or a yield unit), as a share of the whole.
+    # With items (the checklist) they only name the portion of the recipe log; without either it is the whole recipe.
+    given = "amount" in body or "unit" in body
+    frac = recipe_fraction(md, body.get("amount"), body.get("unit")) if given else None
+    if body.get("items") is not None:  # the client's checklist replaces the saved items
+        items = parse_items(c, body["items"], user["id"])
+    else:
+        items = [(need_food(c, i["food_id"], user["id"]), i["amount"] if frac is None else round(i["amount"] * frac, 4), i["unit"]) for i in
+                 c.execute("SELECT * FROM meal_items WHERE meal_id=? AND food_id IS NOT NULL AND skipped=0 AND needs_check=0 "
+                           "ORDER BY position, id", (row["id"],))]
+    if meal:  # logging a recipe with a meal counts toward that meal, and tags it when it is mine
+        count_log(c, user["id"], row["id"], meal)
+    amount, unit = (float(body["amount"]), body["unit"]) if given else (md["servings"], units.SERVING)
+    gid = new_group(c, user["id"], day, meal, row["id"], row["name"], amount, unit, 1.0 if frac is None else frac, md["portions"])
+    entries = [log_entry(c, user["id"], f, a, u, day, meal, gid, revive=mine) for f, a, u in items]
+    return gid, entries
 
 
 # ---------- saved screen: favorites, recipes and my foods ----------

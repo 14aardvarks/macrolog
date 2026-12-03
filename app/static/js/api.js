@@ -156,5 +156,10 @@ export const api = {
   mealPhoto: (id, blob) => request('POST', '/api/meals/' + id + '/photo', { form: photoForm(blob) }),
   deleteFoodPhoto: (id) => request('DELETE', '/api/foods/' + id + '/photo'),
   deleteMealPhoto: (id) => request('DELETE', '/api/meals/' + id + '/photo'),
+  // Describe (v108): one Claude request that breaks a typed meal into foods (nothing is logged), then Log All in one request
+  // with one undo token (POST /api/undo).
+  describe: (text, meal, signal) => request('POST', '/api/describe', { json: { text, meal: meal || null, day: day() }, signal }),
+  describeItem: (body) => send('POST', '/api/describe/item', body),  // Swap and Add Foods on the result list, no Claude
+  logBatch: (body) => send('POST', '/api/entries/batch', { day: day(), ...body }),
   matchIngredients: (mealId, ids) => send('POST', '/api/recipes/' + mealId + '/match', { item_ids: ids }),
 };

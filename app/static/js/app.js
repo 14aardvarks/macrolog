@@ -37,6 +37,7 @@ import { loadPhotoConfig, photoThumb, recipeThumb } from './photo.js';
 import { showPhotoPrompt } from './photoprompt.js';
 import { plusButton, logFood, logRecipe, logGroupAgain, logAll, copyTo, logQuickKcal } from './quicklog.js';
 import { tabOf, routeUrl, formatRoute, startRoute } from './routes.js';
+import { renderDescribe, renderDescribeResult, describeSwap, describeIcon, clearDescribe } from './describe.js';
 
 const main = document.getElementById('main');
 const nav = document.getElementById('nav');
@@ -50,7 +51,7 @@ function navKey(entry) {
   const p = entry.params || {};
   if (p.nav) return p.nav;
   const r = state.recipe;
-  if (r && FINDER.includes(entry.name) && (r.adding || r.picking != null)) return 'recipes';
+  if (r && FINDER.includes(entry.name) && (r.adding || r.picking != null)) return r.match && r.match.describe ? 'add' : 'recipes';  // a Describe swap stays on Add
   return tabOf(entry.name);
 }
 
@@ -85,6 +86,16 @@ const ctx = {
   newRecipe: (replace) => { state.recipe = newRecipeDraft(); return go('recipe', {}, replace === true); },  // Start From Foods replaces Add Recipe
   importRecipe: () => { state.importBase = state.depth; return go('import', {}); },
   defaultMeal: () => defaultMeal(),
+  // Go back n history steps, then run fn (Describe's Log All leaves its two screens for Today).
+  leave: (n, fn) => backThen(n, fn),
+  // Describe (v108): Swap opens the food finder for one result row, Add Foods (item null) for a new one at the end; the picked food
+  // comes straight back to the same list (describe.js describeSwap).
+  swapDescribed(index, item) {
+    const label = item ? item.described || item.name : '';
+    state.recipe = { match: { describe: true, add: !item, index, label, amount: item ? item.amount : null, unit: item ? item.unit : null,
+      line: item ? { amount: item.amount, unit: item.unit } : {} }, name: '', meals: [], rows: [], depth: state.depth, adding: true, picking: null };
+    return go('add', item ? { ingredient: true, q: label } : { ingredient: true });
+  },
   // The calendar (v106): a tapped day opens Today on it. Opened from the Today heading, the calendar leaves history first, so
   // Back from the day leaves Today instead of returning to the calendar.
   pickDay(d) {
@@ -332,6 +343,7 @@ const store = () => { try { return window.sessionStorage; } catch (e) { return n
 // signOut: Sign Out drops the screen URL, so the next sign-in opens the Start Screen.
 function showLogin(signOut) {
   state.user = null;
+  clearDescribe();  // a description never carries over to the next person
   state.depth = 0;
   const ss = store();
   if (signOut === true) {
@@ -602,7 +614,14 @@ function addScreen(root, params) {
   // Scan Label (v95): one tap opens the camera, the photo goes straight to Claude. Shown while label reading is usable for me.
   const labelBtn = labelPhotoButton('Scan Label', (files) => ctx.readLabel(files), 'btn scan-btn label-btn');
   labelBtn.hidden = !aiFeature(state.aiSt, 'label');
-  const loadAi = () => api.aiStatus().then((st) => { state.aiSt = st; aiOn = aiFeature(st, 'lookup'); labelBtn.hidden = !aiFeature(st, 'label'); },
+  // Describe (v108): type or say a whole meal and Claude breaks it into foods. Add only (not the ingredient finder), while typed
+  // Claude search is usable for me.
+  const describeBtn = ing ? null : h('button', { class: 'btn scan-btn describe-btn', type: 'button', onclick: () => go('describe', {}) }, describeIcon(), 'Describe');
+  if (describeBtn) describeBtn.hidden = !aiFeature(state.aiSt, 'lookup');
+  const loadAi = () => api.aiStatus().then((st) => {
+    state.aiSt = st; aiOn = aiFeature(st, 'lookup'); labelBtn.hidden = !aiFeature(st, 'label');
+    if (describeBtn) describeBtn.hidden = !aiOn;
+  },
     () => { aiOn = false; });
   let lastRemote = null;  // the text last sent to the databases, so the pause after Enter does not send it again
 
@@ -739,11 +758,11 @@ function addScreen(root, params) {
   // Scan Barcode, then the search box, then the quiet links (Enter Manually, My Foods), so a long list never pushes them off screen.
   root.appendChild(h('section', { class: 'screen wide add' },
     ing ? h('div', { class: 'bar' }, h('button', { class: 'btn ghost', type: 'button', onclick: ctx.back }, 'Back')) : null,
-    ing ? h('h1', null, matching ? 'Find Ingredient' : 'Add Ingredient') : null,
+    ing ? h('h1', null, matching && matching.describe ? (matching.add ? 'Add Food' : 'Swap Food') : matching ? 'Find Ingredient' : 'Add Ingredient') : null,
     !ing && viewDay() !== localDate() ? h('p', { class: 'sub adding-to' }, addingToText(viewDay(), localDate())) : null,
     matching && matching.label ? h('p', { class: 'sub' }, 'For: ' + matching.label) : null,
-    h('div', { class: 'row add-scan' },
-      h('button', { class: 'btn primary scan-btn', type: 'button', onclick: () => go('scan', { autostart: true }) }, cameraIcon(), 'Scan Barcode'), labelBtn),
+    h('div', { class: ing ? 'row add-scan' : 'row add-scan tiles' },
+      h('button', { class: 'btn primary scan-btn', type: 'button', onclick: () => go('scan', { autostart: true }) }, cameraIcon(), 'Scan Barcode'), labelBtn, describeBtn),
     h('form', { class: 'add-search', role: 'search', onsubmit: (e) => { e.preventDefault(); liveSearch.cancel(); search(true); } }, q),
     h('div', { class: 'add-links' }, h('button', { class: 'link-btn', type: 'button', onclick: () => go('manual', {}) }, 'Enter Manually'),
       ing ? null : h('button', { class: 'link-btn', type: 'button', onclick: () => go('saved') }, 'My Foods')),
@@ -991,6 +1010,17 @@ async function autoMatch(root, params) {
   history.go(-n);
 }
 
+// A Describe swap (v108): the picked food replaces that result row (its amount worked out from what was eaten), then back past
+// the finder to the result list.
+async function swapBack(root, params) {
+  const r = state.recipe;
+  root.appendChild(h('section', { class: 'screen' }, message('Swapping...')));
+  await describeSwap(r.match.index, params.foodId);
+  const n = stepsBack(state.depth, r.depth);
+  state.recipe = null;
+  history.go(-n);
+}
+
 // ---------- settings ----------
 
 const SCREENS = {
@@ -1001,7 +1031,10 @@ const SCREENS = {
   cooking: (root, p) => renderCooking(root, p, ctx),
   recipelog: (root, p) => renderRecipeLog(root, p, ctx),
   recipe: (root) => { if (!state.recipe) state.recipe = newRecipeDraft(); state.recipe.depth = state.depth; return renderRecipe(root, ctx); }, editfood: (root, p) => renderFoodForm(root, { edit: p.food }, ctx),
-  picker: (root, p) => (state.recipe && state.recipe.match && p.adjust && p.entryId == null ? autoMatch(root, p) : renderPicker(root, p, ctx)),
+  picker: (root, p) => (state.recipe && state.recipe.match && p.adjust && p.entryId == null
+    ? (state.recipe.match.describe ? swapBack(root, p) : autoMatch(root, p)) : renderPicker(root, p, ctx)),
+  describe: (root, p) => renderDescribe(root, p, ctx),
+  describeresult: (root, p) => renderDescribeResult(root, p, ctx),
   scan: (root, p) => { const auto = !!p.autostart; p.autostart = false; return renderScan(root, ctx, { autostart: auto }); },
   ai: (root, p) => renderAi(root, p, ctx),
   import: (root, p) => renderImport(root, ctx, p),

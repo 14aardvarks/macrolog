@@ -17,6 +17,7 @@ export const ROUTES = [
   { name: 'calendar', path: ['calendar', ':month'], key: 'month', tab: 'today' },
   { name: 'recipelog', path: ['today', 'log', ':id'], key: 'groupId', tab: 'today' },
   { name: 'add', path: ['add'], tab: 'add' },
+  { name: 'describe', path: ['add', 'describe'], tab: 'add' },  // Describe (v108); its result list has no URL of its own
   { name: 'picker', path: ['add', 'food', ':id'], key: 'foodId', query: ['meal'], tab: 'add' },
   { name: 'meal', path: ['add', 'recipe', ':id'], key: 'mealId', query: ['meal'], tab: 'add' },
   { name: 'recipes', path: ['recipes'], tab: 'recipes' },

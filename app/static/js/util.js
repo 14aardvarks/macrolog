@@ -1531,3 +1531,108 @@ export function aiMicrosText(food) {
 // Full Claude Use on Add: a database search found nothing, so Claude estimated the typed text.
 export const FALLBACK_TEXT = sentence('Nothing was found in the databases, so this is a Claude Estimate. Tap it to check the values and save it');
 export const FALLBACK_FAILED = sentence('Claude could not estimate it just now');
+
+// ---------- Describe (v108) ----------
+// Type or say what you ate; Claude breaks it into foods (POST /api/describe) and Log All logs them (POST /api/entries/batch).
+
+export const DESCRIBE_MAX = 500;
+export const describeCount = (text) => String(text == null ? '' : text).length + ' / ' + DESCRIBE_MAX;
+// The text sent: trimmed, and only when something is left that fits.
+export function describeReady(text) {
+  const t = String(text == null ? '' : text).trim();
+  return t.length > 0 && t.length <= DESCRIBE_MAX;
+}
+// The browser's speech recognition constructor, or null (Firefox and some others have none, so the mic button is not shown).
+export function speechCtor(win) {
+  if (!win) return null;
+  return win.SpeechRecognition || win.webkitSpeechRecognition || null;
+}
+// What the box holds while speaking: the text typed before the mic started, a space, then what was heard so far (interim words
+// included), never more than DESCRIBE_MAX characters.
+export function joinSpeech(base, heard) {
+  const b = String(base == null ? '' : base).replace(/\s+$/, '');
+  const h = String(heard == null ? '' : heard).replace(/\s+/g, ' ').trim();
+  return ((b && h ? b + ' ' : b) + h).slice(0, DESCRIBE_MAX);
+}
+// The Estimated tag: only on a food whose numbers are Claude's estimate rather than a database or your own food.
+export const describeTag = (item) => (item && item.source === 'estimate' ? 'Estimated' : '');
+// The line under a food's name: its brand, else where it comes from (Generic for a database food with no brand).
+export function describeSource(item) {
+  if (!item) return '';
+  const brand = item.food && item.food.brand ? String(item.food.brand) : '';
+  if (brand) return brand;
+  return { database: 'Generic', yours: 'Your food', recipe: 'Your recipe' }[item.source] || '';
+}
+// A unit's name for an amount: 1 scoop, 2 scoops, 0.5 cup, 2 cups, 1 serving, 3 slices; g, oz, ml, fl oz, tbsp and tsp never change.
+const FIXED_UNITS = ['g', 'kg', 'oz', 'lb', 'ml', 'l', 'tbsp', 'tsp', 'mg', 'mcg', 'pct', 'count'];
+export function unitName(unit, n) {
+  const u = unit == null ? '' : String(unit);
+  if (u === 'floz') return 'fl oz';
+  if (u === 'pct') return '% of serving';
+  if (!u || FIXED_UNITS.indexOf(u) >= 0 || !(Number(n) > 1)) return u;
+  if (/[^aeiou]y$/.test(u)) return u.slice(0, -1) + 'ies';
+  return u + (/(s|sh|ch|x|z)$/.test(u) ? 'es' : 's');
+}
+// An item at a new amount and unit, its numbers worked out from its own per serving values and the unit's servings (the server
+// sends both, so this is the same math as the log). Without them the numbers scale with the amount in the same unit.
+export function describeCompute(item, amount, unit) {
+  const a = Number(amount);
+  if (!item || !(a > 0)) return item;
+  const u = unit || item.unit;
+  const row = (item.units || []).find((x) => x.unit === u);
+  if (!row || !item.per_serving) return u === item.unit ? describeScale(item, a) : item;
+  const nutrition = {};
+  Object.keys(item.per_serving).forEach((k) => { nutrition[k] = Math.round(item.per_serving[k] * a * row.servings * 100) / 100; });
+  return { ...item, amount: Math.round(a * 10000) / 10000, unit: u, nutrition };
+}
+// The amount in another unit for the same quantity: 46 g is 1 scoop. Weights and volumes in tenths, every other unit in quarters.
+export function describeConvert(item, unit) {
+  const rows = (item && item.units) || [];
+  const from = rows.find((x) => x.unit === item.unit);
+  const to = rows.find((x) => x.unit === unit);
+  if (!from || !to || !(to.servings > 0)) return item ? item.amount : null;
+  const raw = Number(item.amount) * from.servings / to.servings;
+  const step = /^(g|kg|oz|lb|ml|l|floz|cup|tbsp|tsp)$/.test(unit) ? (unit === 'g' || unit === 'ml' ? 1 : 0.1) : 0.25;
+  return Math.max(step, Math.round(raw / step) * step);
+}
+// The totals row on the result list: calories, protein, carbs and fat of every food left, whole numbers.
+export function describeTotals(items) {
+  const out = { kcal: 0, protein: 0, carbs: 0, fat: 0 };
+  (items || []).forEach((it) => Object.keys(out).forEach((k) => { out[k] += Number(it.nutrition && it.nutrition[k]) || 0; }));
+  Object.keys(out).forEach((k) => { out[k] = Math.round(out[k]); });
+  return out;
+}
+export const logItemsCount = (n) => 'Log Items (' + n + ')';
+// An item with a new amount in the same unit: every nutrient scales with it (all unit conversions are linear).
+export function describeScale(item, amount) {
+  const a = Number(amount);
+  if (!item || !(a > 0) || !(Number(item.amount) > 0)) return item;
+  const k = a / Number(item.amount);
+  const nutrition = {};
+  Object.keys(item.nutrition || {}).forEach((key) => { const v = item.nutrition[key]; nutrition[key] = v == null ? v : Math.round(v * k * 100) / 100; });
+  return { ...item, amount: Math.round(a * 10000) / 10000, nutrition };
+}
+// The card's line under the name: "100 g (2 eggs) · 143 kcal · 13 g protein".
+export function describeAmount(item) {
+  const main = qtyText(item.amount, item.unit) + ' ' + unitName(item.unit, item.amount);
+  const said = item.said && item.said.trim() ? item.said.trim() : '';
+  return main + (said && said.toLowerCase() !== main.toLowerCase() ? ' (' + said + ')' : '');
+}
+export function describeFacts(item) {
+  const n = item.nutrition || {};
+  return fmtNum(n.kcal, 0) + ' kcal · ' + fmtNum(n.protein, 0) + ' g protein';
+}
+export const describeLine = (item) => describeAmount(item) + ' · ' + describeFacts(item);
+// The meal the result screen starts on: the one the text named, else the meal of the moment.
+export const describeMeal = (result, fallback) => (result && MEALS.includes(result.meal) ? result.meal : fallback);
+// POST /api/entries/batch body for the items left on the screen: a recipe by its portion, a saved food by id, Claude's estimate as
+// a new food. key lets the server remember the food chosen for this description.
+export function describeBody(items, meal, day) {
+  const out = (items || []).map((it) => {
+    if (it.kind === 'recipe') return { meal_id: it.meal_id, amount: it.amount, unit: it.unit };
+    const base = { amount: it.amount, unit: it.unit };
+    if (it.key) base.key = it.key;
+    return it.food && it.food.id != null ? { food_id: it.food.id, ...base } : { food: it.food, ...base };
+  });
+  return { day, meal: MEALS.includes(meal) ? meal : null, items: out };
+}

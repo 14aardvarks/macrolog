@@ -45,7 +45,7 @@ def test_service_worker_waits_for_the_update_banner():
     install = re.search(r"addEventListener\('install'.*?\n\}\);", sw, re.S).group(0)
     assert "skipWaiting" not in install
     assert "SKIP_WAITING" in sw and "self.skipWaiting()" in sw
-    assert "macrolog-shell-v107" in sw and "'/js/update.js'" in sw
+    assert "macrolog-shell-v108" in sw and "'/js/update.js'" in sw
     assert (STATIC / "js" / "update.js").is_file()
 
 
@@ -94,7 +94,7 @@ def test_photo_modules_are_in_the_shell_and_photos_are_never_cached():
 def test_recipe_cards_module_is_in_the_shell():
     sw = (STATIC / "sw.js").read_text()
     assert "'/js/recipecards.js'" in sw and (STATIC / "js" / "recipecards.js").is_file()
-    assert "macrolog-shell-v107" in sw
+    assert "macrolog-shell-v108" in sw
 
 
 def test_recipe_first_modules_are_in_the_shell_and_the_old_match_screen_is_gone():
@@ -137,3 +137,13 @@ def test_audit2_recipes_phase4b():
     assert "box.hidden = !p;" in photo and "Remove Photo to use the link" not in photo
     css = (STATIC / "style.css").read_text()
     assert ".ing-kcal" in css and ".steps-live" in css
+
+
+def test_describe_is_in_the_shell_and_wired():
+    sw = (STATIC / "sw.js").read_text()
+    assert "'/js/describe.js'" in sw and (STATIC / "js" / "describe.js").is_file()
+    app = (STATIC / "js" / "app.js").read_text()
+    assert "describe: (root, p) => renderDescribe(root, p, ctx)" in app and "describeresult: (root, p) => renderDescribeResult" in app
+    assert "go('describe', {})" in app  # the Describe tile on Add
+    routes = (STATIC / "js" / "routes.js").read_text()
+    assert "{ name: 'describe', path: ['add', 'describe'], tab: 'add' }" in routes

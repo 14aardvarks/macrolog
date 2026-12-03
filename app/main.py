@@ -13,7 +13,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.gzip import GZipMiddleware
 from starlette.middleware.sessions import SessionMiddleware
 
-from . import admin, ai, auth, config, core, db, photos, recipe_ai
+from . import admin, ai, auth, config, core, db, describe, photos, recipe_ai
 
 MIN_SECRET_LEN = 32
 STATIC = Path(__file__).parent / "static"
@@ -46,7 +46,7 @@ def _stored_secret(path: Path) -> str:
 async def lifespan(app: FastAPI):
     with db.conn() as c:
         db.init_shared(c)
-        for module in (config, auth, core, ai, admin):
+        for module in (config, auth, core, ai, admin, describe):
             module.init(c)
     auth.bootstrap_admin()
     yield
@@ -77,6 +77,7 @@ def create_app() -> FastAPI:
     app.include_router(admin.router)
     app.include_router(recipe_ai.router)
     app.include_router(photos.router)
+    app.include_router(describe.router)
 
     @app.get("/", include_in_schema=False)
     def index():
