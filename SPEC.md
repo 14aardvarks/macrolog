@@ -23,6 +23,7 @@ and pytest-asyncio (asyncio_mode=auto). Priority order is works correctly, then 
 | ai | app/ai.py, tests/test_ai.py |
 | frontend | app/static/* (index.html, style.css, js/*.js, sw.js, manifest.webmanifest, icon.svg), tests/ui/* |
 | infra | Dockerfile, docker-compose.yml, .env.example, requirements.txt, README.md, LICENSE, .gitignore |
+| pantry | app/pantry.py, app/households.py, tests/test_pantry.py, tests/test_households.py |
 
 Siblings are being written at the same time by other agents. Code against the signatures below. In your own tests, stub or
 monkeypatch other modules; do not wait for them and do not write their files. Never edit someone else's file; report problems
@@ -1887,3 +1888,172 @@ GET    /api/photos/{name}  -> image/jpeg, Cache-Control "private, max-age=315360
   answers {undone: logged, removed}.
 - Guide section Describe a Meal; README Features. Tests: tests/test_describe.py, tests/ui/describe.test.mjs, tests/test_static_shell.py.
   Shell cache macrolog-shell-v108 with /js/describe.js.
+
+## Households, Pantry and Whole Foods (v109, retiring openPantry, Mealie, OpenNutrition)
+- Goal: fold openPantry's job into Macrolog and shut the other two down. Mealie and OpenNutrition are dropped entirely, no
+  sync code for either. Food search everywhere stops hitting Open Food Facts or USDA live except in one place, Search Database
+  on the new Pantry screen. Everywhere else searches only Pantry (the household's own scanned items) and Whole Foods (one
+  shared reference set of common staples, same for every household).
+- Why a household layer: this instance now serves more than one household (Michael's, his brother's). Pantry must not leak
+  between them. Whole Foods has no personal data in it and stays one shared set for everyone.
+- Schema (app/households.py, run from db.connect alongside core.SCHEMA):
+  - `households(id INTEGER PRIMARY KEY, name TEXT NOT NULL, created_by INTEGER NOT NULL REFERENCES users(id), created_at TEXT
+    DEFAULT CURRENT_TIMESTAMP, join_code TEXT NOT NULL UNIQUE)`
+  - `household_members(household_id INTEGER NOT NULL REFERENCES households(id) ON DELETE CASCADE, user_id INTEGER NOT NULL
+    UNIQUE REFERENCES users(id), joined_at TEXT DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(household_id, user_id))`
+  - One household per user, enforced by the UNIQUE on user_id. Creating or joining a household while already in one moves
+    the user out of the old one and into the new one (no error, just a move); the Pantry they see switches with them.
+- Household rules (app/households.py, prefix /api/households, all routes require deps.current_user):
+  - Any user may POST /api/households {name} to create one; they are auto-added as its only member (moved out of any prior
+    household) and get a fresh join_code (short, unambiguous characters, 8 chars).
+  - POST /api/households/join {join_code}: moves only the calling user into that household. A user can never add or remove
+    anyone else this way.
+  - GET /api/households/mine: the user's household (id, name, join_code, members).
+  - DELETE /api/households/{id}/leave: a member removes themselves, leaving them with no household (Pantry search then
+    returns no pantry results, only Whole Foods, until they join or create one).
+  - Admin-only (deps.require_admin): POST /api/admin/households/{id}/members {user_id} and DELETE
+    /api/admin/households/{id}/members/{user_id} move any user into, or remove them from, any household. Admin screen gets
+    a Households section listing every household and its members with add/remove.
+- `foods.source` gains two values: `pantry` (a household's own item, barcode or manual) and `whole` (the shared reference set).
+  No separate tables for these, they are foods rows like everything else so recipes, entries and favorites keep working
+  unchanged. New column `foods.household_id INTEGER REFERENCES households(id)` (nullable): set for source=pantry rows,
+  null for everything else including source=whole. One-time reclassify on this migration, not an openPantry import: every
+  existing foods row created_by Michael or his wife becomes source=pantry, household_id=a household auto-created for the
+  two of them, so what they've already logged stays searchable under the new rules instead of going dark. Anything
+  created_by nobody (older AI drafts, etc.) is left as is, source unchanged, household_id null.
+- Candidate search (recipe_ai.local_candidates/find_candidates, lookup.search/search_off) changes its default to foods where
+  source IN ('pantry','whole') AND (household_id IS NULL OR household_id = current user's household). Live Open Food
+  Facts/USDA search (lookup.search_off, lookup.barcode against FDC/OFF) is only ever called from the new Pantry Search Database
+  action below; it is no longer a fallback in recipe import, Describe, or ordinary Add search.
+- Whole Foods seeding: a curated reference set of common staples (produce, grains, plain dairy, eggs, basic meats and the
+  like), one clean foods row per real-world item (Apple, Sweet Potato, Soy Milk, Vitamin D Milk, Skim Milk, not the dozens
+  of raw labels Open Food Facts/USDA return for each), source 'whole', household_id null, organized by category (Produce,
+  Dairy, Grains, Meat and Fish, and so on). Built by Claude as a reviewable list, organized by category, for Michael to look
+  over before it's loaded; not a coding task, not handed to a build agent. Loaded once as a data file (app/pantry.py seed
+  function plus a checked-in JSON fixture) after Michael approves it, not a live query path. Gaps found later get added the
+  same way, by hand, as they come up.
+- No migration: openPantry has never actually been used, so its data is ignored entirely. openPantry, Mealie and
+  OpenNutrition stay running until Michael removes them from the homelab compose himself, once the rest of this works;
+  not this project's concern.
+- Not in this pass (later versions): the Pantry screen itself, Search Database action, creating a recipe and filling its
+  ingredients (scan or paste, AI matches, confirmed one ingredient at a time, spices skipped automatically), and the
+  one-ingredient-at-a-time review on Match Ingredients. Those build on this schema and come next.
+
+## Pantry screen and Search Database (v109b)
+- Frontend only, built on the v109 schema and the search cutover. New Pantry tab between Add and Recipes (js/pantry.js):
+  a filter box (name, brand, barcode), Scan and Search Database buttons, the household's pantry as a card list (openPantry's
+  layout: rounded cards, thin row dividers, bold name with a small pill, muted detail line), reusing Macrolog's own theme
+  variables so dark mode keeps working, not openPantry's raw colors. Tapping a card opens the normal log screen.
+- Search Database (js/pantry.js, screen `pantrysearch`): a search box with All, Open Food Facts and USDA filters, each
+  result a tappable card; already-in-pantry results show an In Pantry pill and can't be re-added. Scan reuses Macrolog's
+  existing scanner (js/scan.js) and hands the code to the barcode lookup; no match offers Enter It Yourself (barcode
+  filled in), Search by Name, Scan Again. Enter It Yourself is a short form (name and calories required, rest under More
+  Details) that POSTs straight to Pantry, separate from Add's own food form (which logs a food, it doesn't add to Pantry).
+- Backend (app/pantry.py, from the schema pass, now wired to routes): GET /api/pantry (household's pantry, food_dict shape
+  plus in_use/added_at/added_by; no household returns 200 with an empty list and a note, never an error), GET
+  /api/pantry/search_database?q=&source=all|off|fdc (live Open Food Facts/USDA, the only place in the app allowed to call
+  lookup.search/search_off now; each result carries pantry_id if already added), GET
+  /api/pantry/search_database/barcode/{code} (lookup.barcode, same shape), POST /api/pantry (saves a search result or a
+  manual entry as source=pantry on the caller's household; re-adding an existing item returns it, undeleting if needed).
+  400 with a plain message on every pantry endpoint when the caller has no household yet.
+- Known gap: Refresh Nutrients doesn't work yet on a pantry item pulled from Open Food Facts/USDA, since its original
+  source id is folded into a combined `source_id` string ("{household_id}:{off|fdc}:{original id}") rather than kept
+  separately; lookup.refresh_kind/refresh need to learn that shape, or it needs its own column. Not done yet.
+- Known gap: no household create/join screen anywhere in the app yet, even though app/households.py has the full API
+  (create, join by code, leave, admin add/remove). Not urgent (the schema pass's one-time migration already grouped
+  Michael and his wife into one household), but needed before a second household (his brother's) can self-serve.
+
+## Search cutover (v109c)
+- Backend only. Default candidate search (core.py's /foods/search, recipe_ai.local_candidates/find_candidates) now
+  restricts to `source IN ('pantry','whole') AND (household_id IS NULL OR household_id = the searching user's household)`
+  via a shared core.search_scope() helper. Live network search (lookup.search, lookup.search_off, lookup.barcode) no
+  longer fires from recipe import, Describe, or ordinary Add search/scan on a miss; those now return a clean empty
+  result/plain "not found" note instead. The only place live search still runs is Pantry's Search Database (above).
+- Ranking and the "Yours" tag follow household now, not just created_by: a pantry food added by either household member
+  ranks and tags as yours for both of you. Whole Foods never ranks as yours. Every other source (custom, ai, off, fdc)
+  keeps the old created_by-only rule.
+- Known side effect: a USDA/Open Food Facts food you logged before this release but never favorited, and never pulled
+  into Pantry, no longer appears in default search. This follows the decision to stop treating the live databases as a
+  search fallback; pull anything you still want searchable into Pantry via Search Database.
+
+## Recipe creation split from ingredient filling (v110)
+- Backend only (frontend is next). Creating a recipe and adding its ingredients used to be one request; they're now two
+  separate steps, repeatable, so a recipe can be created empty and filled (or added to) later in one or more passes.
+- POST /api/meals/new {name, servings?, tags?, steps?, cooked_weight_g?, yield?, source_url?}: an empty recipe, no
+  ingredients required. The old rule that a recipe must keep at least one ingredient still applies once lines exist, you
+  can't delete the last one, you just don't need one at creation anymore.
+- POST /api/recipes/{id}/lines {text_lines?: [...the existing import row shape], scans?: [{barcode | food_id, amount?,
+  unit?}]}: adds ingredients to an existing recipe, callable more than once. A scan's barcode is checked against the
+  household's Pantry first; on a miss it runs Pantry's own barcode lookup and POSTs it into Pantry automatically (scanning
+  while building a recipe is how a new item enters Pantry, same barcode used for both). A barcode with no match anywhere
+  adds no line and is reported back as missed, for the frontend to fall through to Pantry's Enter It Yourself with the
+  barcode pre-filled, then resubmit as a food_id. A scan with no amount becomes one label serving, flagged Check Amount.
+  Seasonings (spice or dried herb in a small amount, adapted from openPantry's is_seasoning, with exceptions for garlic
+  cloves and bell/red peppers) are auto-skipped on add, excluded from the recipe's totals, no match needed; PATCH
+  .../items/{id} {"skipped": false} (existing route) un-skips one if the detector got it wrong, which puts it back into
+  review. Response lists the recipe, new line ids, which were auto-skipped, and a per-scan result.
+- POST /api/recipes/{id}/review/match {method: search|claude, item_ids?, redo?}: runs the existing match-search then
+  Claude for unsure lines (same selection rule as today's Match With Claude), saves a suggestion per line, accepts
+  nothing automatically. Only touches open lines with no food and no saved suggestion by default; confirmed lines are
+  never touched; a line matching found nothing stays a miss and isn't retried unless redo or item_ids asks for it.
+- GET /api/recipes/{id}/review/next?after=: the next line needing a decision (position, how many remain, the line's
+  name, up to 5 Pantry/Whole Foods candidates besides the suggestion). POST /api/recipes/{id}/review/{item_id} {action:
+  accept|pick|skip|later, food_id?, amount?, unit?}: accept takes the suggestion (saving a Claude estimate as a food
+  first if that's what it was), pick takes a chosen candidate (falls back to Check Amount if the amount can't be worked
+  out), skip and later move past it. Both return the recipe plus the next pending line, for stepping straight through
+  a whole recipe one ingredient at a time instead of approving a bulk list.
+- Old paths (POST /api/meals/import, the single-row POST /api/meals/{id}/items) are unchanged on purpose, including no
+  seasoning auto-skip there, existing tests expect salt to stay a plain line on those routes. Only the new /lines path
+  auto-skips.
+- Not in this pass (next): the frontend screens, create a recipe, add ingredients (paste/photo/URL same as today, or
+  quick scan: collect several barcodes with no per-scan confirmation, then send the batch to /lines at once), run
+  review/match once, then step through review/next one line at a time (Accept, pick a candidate, Search Database, Skip,
+  Later), with auto-skipped seasonings shown collapsed with a one-tap "Count it" to undo. Recipe screens also carry over
+  openPantry's card look, same as the Pantry screen above.
+
+## Household screen and pantry Refresh Nutrients fix (v111)
+
+Closes the two gaps flagged above (v109b, v109c) now that the merge's core passes — households, pantry, search
+cutover, recipe create/review, recipe-building frontend — are all built and the suites are green. One pass, touching
+both app/core.py (core's file) and app/static/* (frontend's files) since it runs alone with no sibling agent active;
+normal per-file ownership resumes after.
+
+- **Household screen**: a new screen (its own tab, or reachable from Settings/profile) showing the user's current
+  household (name, members) with: Create household (name only), Join household (by join code), Leave household, and,
+  for the admin user only, add/remove any user from any household (matches the existing admin-add/admin-remove API in
+  app/households.py). No invite-code screen existed before this; if GET /api/households/mine doesn't already return
+  the current household's join code, add that field (don't change the route's other shape). Needed so Michael's
+  brother can self-serve into a household rather than needing a DB edit.
+- **Refresh Nutrients on pantry items**: today a pantry food pulled from Open Food Facts/USDA has its original source
+  id folded into a combined `source_id` string ("{household_id}:{off|fdc}:{original id}"), so Refresh Nutrients can't
+  recover the original id to re-query lookup.py. Parse the combined id back apart in core.py's refresh path (or store
+  the original id in its own column if that's cleaner) so Refresh Nutrients works on pantry-sourced foods the same way
+  it already does for custom/ai foods. Keep the combined id's existing behavior (dedup on save, soft-delete restore)
+  unchanged.
+- Not in this pass: anything else. Both items here are closing known gaps, not new features.
+
+## Whole Foods seed, expanded and loaded (v111b)
+
+The Whole Foods Reference doc (a Claude Docs artifact, built in v109's pass) is expanded to 252 items across all 11
+categories (up from the original ~80-item starter set) and backed by actual seed data in the repo, by Claude directly
+per v109's "Claude should handle that."
+
+- **app/whole_foods_seed.py** (new): the 252-item list as `(name, unit, kcal, carbs, protein, fat, fiber)` tuples per
+  100 g or 100 ml, a `slug()` helper, `seed_once(c)` (loops the list through `core.normalize_food`/`core.save_food` as
+  `source='whole'`, `household_id` null), and a `main()`/`__main__` so it runs as `python -m app.whole_foods_seed`.
+- Deliberately **not** wired into `core.init`/`pantry.init` or any app-startup path, so it never runs during the test
+  suite (confirmed: full suite still green with this file present but uncalled) and never depends on a fresh-per-test
+  database getting 252 extra rows it didn't ask for. Run by hand, once, after deploying this version:
+  `docker exec -it macrolog python -m app.whole_foods_seed`. Needs `foods.household_id` to already exist, which
+  `pantry.init` adds on the app's own first v109+ boot, so start the app at least once before running this.
+  Refuses with a one-line message (exit 1) if that column isn't there yet instead of guessing.
+- Idempotent by construction: `source_id` is a stable slug of the name, so `core.save_food`'s own
+  `ON CONFLICT(source, source_id) DO NOTHING` makes re-running the command a no-op for names already seeded, while
+  still picking up anything added to the list later (adding more items and re-running is the expected way to grow
+  Whole Foods over time, rather than editing the database by hand).
+- Verified directly (not just by the normal pytest suite, since nothing in it calls this module): ran `core.init` +
+  `pantry.init` + `whole_foods_seed.seed_once` against a scratch sqlite file, got all 252 rows on the first call and
+  the same 252 (no duplicates) on a second call; ran the `python -m app.whole_foods_seed` CLI path end to end
+  the same way, including its refusal message on a database missing the `household_id` column.
+- Not in this pass: running this automatically on deploy (a docker-compose one-shot service, or a flag on the main
+  container's entrypoint) if Michael wants that later instead of the manual command above.

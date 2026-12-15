@@ -16,7 +16,8 @@ import { stepsList } from './steps.js';
 import { deletedHint, deletedTitle, daysLeftText, restoredText, purgedText, sortDeleted, withoutDeleted, PHOTO_REMOVED, FOREVER_LABEL, FOREVER_AGAIN, FOREVER_ARM_MS, foreverAria } from './trash.js';
 import { loadPhotoConfig, photosOn, recipeImage, photoHero, photoChooser, choosePhoto } from './photo.js';
 import { showPhotoPrompt } from './photoprompt.js';
-import { summaryParts, cardChips, cardLabel, cardGridClass, cardMenuItems, menuLabel, loggedText } from './recipecards.js';
+import { cardChips, cardLabel, cardGridClass, cardMenuItems, menuLabel, loggedText, cardStatus, cardProgress, cardMacros } from './recipecards.js';
+import { fillActions } from './recipebuild.js';
 import { menuButton } from './menu.js';
 
 // Steps edited in place (audit 2, screen P10): tap a step to edit it, Enter adds the next step below, leaving a step saves it ("Steps
@@ -95,16 +96,21 @@ function stepsSection(meal) {
   return h('div', null, list, add, status);
 }
 
-// One recipe card: the photo or placeholder on the left, the title, the summary and the chips on the right, the whole card
-// one button that opens the recipe, and the menu button at the bottom right. act(key, meal, card) runs a menu action.
+// One recipe card, after openPantry's (v110): the photo or placeholder on top, then the title, a status pill with the per serving
+// numbers, a thin bar of how much is matched with its line, and the tag chips. The whole card is one button that opens the recipe;
+// the menu button sits at the bottom right. act(key, meal, card) runs a menu action.
 function recipeCard(m, open, act) {
   const card = h('li', { class: 'rcard' });
-  const chipList = cardChips(m);
+  const chipList = cardChips(m).filter((c) => c.kind !== 'partial');  // the bar below says how much is matched
+  const st = cardStatus(m);
+  const pr = cardProgress(m);
   card.appendChild(h('button', { class: 'rcard-open', type: 'button', 'aria-label': cardLabel(m), onclick: () => open(m) },
     recipeImage(m, 'rcard-img'),
     h('span', { class: 'rcard-body' },
       h('span', { class: 'rcard-title' }, m.name),
-      h('span', { class: 'rcard-sum' }, summaryParts(m).flatMap((t, i) => [i ? ' · ' : null, h('span', { class: 'nowrap' }, t)])),
+      h('span', { class: 'rcard-meta' }, h('span', { class: 'pill pill-' + st.kind }, st.label), h('span', { class: 'rcard-sum' }, cardMacros(m))),
+      pr.total ? h('span', { class: 'rcard-bar', 'aria-hidden': 'true' }, h('i', { style: 'width:' + pr.pct + '%' })) : null,
+      pr.total ? h('small', { class: 'rcard-matched' }, pr.text) : null,
       // The bottom row: chips on the left, the menu button (outside this button) at the right edge.
       h('span', { class: 'rcard-chips' }, chipList.map((c) => h('span', { class: 'tag tag-' + c.kind }, c.label))))));
   card.appendChild(menuButton(card, cardMenuItems(m, photosOn()), menuLabel(m), (key) => act(key, m, card)));
@@ -133,7 +139,7 @@ export function loggedToast(rec, logged, meal, again) {
   }, ...(photo ? { action: photo } : {}) });
 }
 
-// ctx: { go, back, importRecipe(), defaultMeal(), display, saveDisplay(patch), repaint() }
+// ctx: { go, back, defaultMeal(), display, saveDisplay(patch), repaint() }. Add Recipe opens the short name screen (v110, recipebuild.js).
 // Phase 4 (audit P12): one Add Recipe button (the import screen, which also starts a recipe from foods), then search and two selects,
 // Meal (only the tags in use) and Sort. The owner select (Mine, Shared With Me, All, the Display setting recipe_owner) only shows once
 // someone shares a recipe.
@@ -219,7 +225,7 @@ export async function renderRecipes(root, ctx) {
   const deleted = recentlyDeleted(trash, async () => { all = (await api.mealList()).meals; paintFilters(); paint(); });
   root.appendChild(h('section', { class: 'screen recipes wide' }, h('h1', null, 'Recipes'),
     h('div', { class: 'row wrap recipes-actions' },
-      h('button', { class: 'btn primary', type: 'button', onclick: ctx.importRecipe }, 'Add Recipe')),
+      h('button', { class: 'btn primary', type: 'button', onclick: () => ctx.go('recipenew', {}) }, 'Add Recipe')),
     h('div', { class: 'saved-filter', role: 'search' }, q, h('div', { class: 'row recipe-selects' }, mealSel, sortSel, ownerSel)),
     status, listBox, deleted));
 }
@@ -546,6 +552,7 @@ export async function renderRecipeView(root, params, ctx) {
     uncounted,
     status,
     h('div', { class: 'row recipe-log-row' }, mealSel, logBtn, h('button', { class: 'btn', type: 'button', onclick: async () => { await settled(); ctx.go('cooking', { mealId: meal.id }); } }, 'Cooking')),
+    edit ? fillActions(meal, ctx) : null,  // v110: Add Ingredients (Quick Scan, typed lines, Read a Recipe) and the one at a time review
     ings.el,
     edit ? h('div', null, h('h2', null, 'Steps'), stepsSection(meal)) : viewOnly()));
   if (params.saved || params.focus === 'ingredients' || focusRow != null) {  // after an import, from Saved, or back from the food finder

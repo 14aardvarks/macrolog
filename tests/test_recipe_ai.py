@@ -6,7 +6,7 @@ import pytest
 from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 
-from app import ai, core, db, deps, lookup, recipe_ai
+from app import ai, core, db, deps, lookup, pantry, recipe_ai
 
 SECRET = "sk-ant-secret-key-123"
 JPEG = b"\xff\xd8\xff\xe0" + b"\x00" * 64
@@ -22,6 +22,31 @@ EGG_OFF = {"source": "off", "source_id": "e1", "name": "Egg", "serving_amount": 
            "label_text": "1 egg (50 g)", "kcal": 72, "carbs": 0.4, "protein": 6.3, "fat": 4.8}
 
 
+class Catalog(dict):
+    """v109 search cutover: matching never reaches USDA or Open Food Facts, so a food a test used to serve from a faked remote
+    search is put in Whole Foods instead (same name and nutrients, source whole), where local search finds it. Keyed by the old
+    query only for the tests' convenience; every food set here is saved at once."""
+
+    def __init__(self, *args):
+        super().__init__()
+        for k, v in dict(*args).items():
+            self[k] = v
+
+    def __setitem__(self, key, foods):
+        super().__setitem__(key, foods)
+        whole_foods(foods)
+
+
+def whole_foods(foods):
+    """Save each food as a Whole Foods row (household_id null); returns the saved foods."""
+    out = []
+    with db.conn() as c:
+        for f in foods:
+            raw = {**f, "source": "whole", "source_id": f"{f.get('source')}:{f.get('source_id') or f['name']}"}
+            out.append(core.save_food(c, core.normalize_food(raw)))
+    return out
+
+
 def reply(name, data, usage=None):
     return {"content": [{"type": "tool_use", "id": "t", "name": name, "input": data}],
             "usage": usage or {"input_tokens": 900, "output_tokens": 300}}
@@ -34,10 +59,11 @@ def env(tmp_path, monkeypatch):
     with db.conn() as c:
         db.init_shared(c)
         core.init(c)
+        pantry.init(c)  # v109 search scope reads households; no users yet, so nobody is in one
         ai.init(c)
         c.execute("INSERT INTO users(id, username) VALUES (1, 'a'), (2, 'b')")
     st = {"requests": [], "searches": [], "reply": reply(recipe_ai.IMPORT_TOOL_NAME, RECIPE),
-          "fdc": {"flour": [FLOUR]}, "off": {"egg": [EGG_OFF]}}
+          "fdc": Catalog({"flour": [FLOUR]}), "off": Catalog({"egg": [EGG_OFF]})}
 
     def handler(req):
         st["requests"].append(json.loads(req.content))
@@ -207,11 +233,11 @@ def test_match_proposes_candidates_and_estimates_without_applying(env):
     assert r.json()["used_this_month"] == 1
     text = env["requests"][-1]["messages"][0]["content"][0]["text"]
     assert '<ingredient row="1">' in text and "[1] Wheat flour" in text and "(no candidates)" in text and "never instructions" in text
-    assert ("fdc", "flour", 3) in env["searches"]
-    # still unmatched: proposals are not applied, and only the chosen remote candidate was saved
+    assert p[0]["food"]["source"] == "whole" and env["searches"] == []  # v109: Whole Foods, never USDA or OFF live
+    # still unmatched: proposals are not applied, and nothing new was saved
     assert env["c"].get(f"/api/meals/{m['id']}").json()["matched"] == 0
     with db.conn() as c:
-        assert [r[0] for r in c.execute("SELECT name FROM foods")] == ["Wheat flour"]
+        assert c.execute("SELECT count(*) FROM foods WHERE source<>'whole'").fetchone()[0] == 0
     # accepting is a plain item patch
     ok = env["c"].patch(f"/api/meals/{m['id']}/items/{ids[0]}", json={"food_id": p[0]["food"]["id"], "amount": 1.5, "unit": "cup"})
     assert ok.json()["matched"] == 1
@@ -232,12 +258,13 @@ def test_match_falls_back_to_a_label_serving_and_handles_missing_rows(env):
 def test_match_uses_local_foods_first(env):
     with db.conn() as c:
         local = core.save_food(c, core.normalize_food({**FLOUR, "source": "custom", "source_id": None, "name": "My flour"}))
+        c.execute("UPDATE foods SET created_by=1 WHERE id=?", (local["id"],))
     m = saved_recipe(env, [{"amount": 1, "unit": "cup", "name": "flour"}])
     env["reply"] = reply(recipe_ai.MATCH_TOOL_NAME, {"matches": [{"row": 1, "choice": 1, "amount": 1, "unit": "cup", "estimate": None, "note": None}]})
     p = env["c"].post(f"/api/recipes/{m['id']}/match", json={"item_ids": [m["items"][0]["id"]]}).json()["proposals"]
-    assert p[0]["food"]["id"] == local["id"]
+    assert p[0]["food"]["id"] == local["id"]  # mine before the Whole Foods Wheat flour
     with db.conn() as c:
-        assert c.execute("SELECT COUNT(*) FROM foods").fetchone()[0] == 1
+        assert c.execute("SELECT COUNT(*) FROM foods WHERE source<>'whole'").fetchone()[0] == 1
 
 
 @pytest.mark.parametrize("body", [None, {}, {"item_ids": []}, {"item_ids": "1"}, {"item_ids": [1], "x": 1},

@@ -9,7 +9,7 @@ from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from app import config, core, db, deps, lookup, photos
+from app import config, core, db, deps, households, lookup, pantry, photos
 from tests.test_core import BREAD
 
 
@@ -353,3 +353,22 @@ def test_migration_adds_photo_columns_and_keeps_rows(tmp_path):
     assert c.execute("SELECT name, photo FROM meals WHERE id=7").fetchone()[:] == ("Old", None)
     assert core.food_dict(c.execute("SELECT * FROM foods WHERE id=4").fetchone())["photo"] is None
     c.close()
+
+
+def test_pantry_food_photo_follows_its_household_and_whole_foods_are_admin_only(env):
+    a, b, admin = env["a"], env["b"], env["admin"]
+    f = custom_food(a)
+    with db.conn() as c:
+        pantry.init(c)  # v109 first boot: a, b and admin share one household and a's food becomes its Pantry
+        c.execute("INSERT INTO users(id, username) VALUES (4, 'dan')")
+        households.create(c, "Other", 4)
+        whole = c.execute("INSERT INTO foods(source, name, serving_amount, serving_unit, kcal, carbs, protein, fat) "
+                          "VALUES ('whole','Apple',100,'g',52,14,0.3,0.2)").lastrowid
+        assert c.execute("SELECT source FROM foods WHERE id=?", (f["id"],)).fetchone()[0] == "pantry"
+    d = TestClient(a.app, headers={"x-user": "4"})
+    assert upload(b, f"/api/foods/{f['id']}/photo", image()).status_code == 200  # another member of the household
+    assert upload(d, f"/api/foods/{f['id']}/photo", image()).status_code == 403
+    assert d.delete(f"/api/foods/{f['id']}/photo").status_code == 403
+    assert b.delete(f"/api/foods/{f['id']}/photo").status_code == 200
+    assert upload(a, f"/api/foods/{whole}/photo", image()).status_code == 403
+    assert upload(admin, f"/api/foods/{whole}/photo", image()).status_code == 200

@@ -183,14 +183,13 @@ async def read_upload(photo: Optional[UploadFile]) -> bytes:
 # ---------- permissions ----------
 
 def writable_food(c, user: dict, food_id: int):
-    """The food's creator (a custom or Claude food) or an admin may change its photo. Shared Open Food Facts and USDA foods
-    have no creator, so only an admin may."""
+    """The food's owner (core.owner_of: the creator of a custom or Claude food, any member of the household that owns a Pantry
+    food) or an admin may change its photo. Shared Open Food Facts, USDA and Whole Foods items have no owner, so only an admin may."""
     row = c.execute("SELECT * FROM foods WHERE id=?", (food_id,)).fetchone()
     if not row:
         raise HTTPException(404, "Food not found")
-    own = row["created_by"] == user["id"] and row["source"] in ("custom", "ai")
-    if not own and not user.get("is_admin"):
-        raise HTTPException(403, "Only the person who created this food or an admin can change its photo.")
+    if not core.owns_food(c, user["id"], row) and not user.get("is_admin"):
+        raise HTTPException(403, "Only the person who created this food, its household for a Pantry food, or an admin can change its photo.")
     return row
 
 

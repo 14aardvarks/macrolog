@@ -606,27 +606,43 @@ body.has-undo main { padding-bottom: 96px; }  /* room to scroll the last rows ab
 .weight-tag .weight-err:empty { display: none; }
 .check-notes .check-list.estimates { border-color: var(--line); background: transparent; }
 
-/* Recipe cards (issue #48): photo or placeholder on the left, title, summary and chips on the right, the menu at the bottom
-   right. The image box is sized by the card, never by the image, so nothing moves while photos load. */
-.card-grid { list-style: none; margin: 0 0 12px; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
-.rcard { position: relative; display: flex; min-width: 0; background: var(--card); border: 1px solid var(--line); border-radius: 14px;
-  box-shadow: var(--card-shadow); transition: box-shadow .15s ease; }
-.rcard:hover { box-shadow: var(--card-shadow-hover); }
+/* Recipe cards (issue #48; v110 after openPantry, like the Pantry): the photo or placeholder on top, then the title, a status pill
+   beside the per serving numbers, a thin matched bar with its line, and the chips; the menu at the bottom right. Theme colors only,
+   so dark mode follows. The image box is sized by the card, never by the image, so nothing moves while photos load. */
+.card-grid { list-style: none; margin: 0 0 12px; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 16px; }
+.rcard { position: relative; display: flex; flex-direction: column; min-width: 0; background: var(--card); border: 1px solid var(--line); border-radius: 14px;
+  box-shadow: var(--card-shadow); transition: box-shadow .15s ease, border-color .15s ease; }
+.rcard:hover { box-shadow: var(--card-shadow-hover); border-color: var(--accent); }
 .rcard.menu-open { z-index: 5; }
-.rcard-open { flex: 1; display: flex; align-items: stretch; width: 100%; min-height: 132px; padding: 0; border: 0; border-radius: 13px;
-  background: transparent; color: inherit; text-align: left; cursor: pointer; }
+.rcard-open { flex: 1; display: flex; flex-direction: column; align-items: stretch; width: 100%; padding: 0; border: 0; border-radius: 13px;
+  background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .rcard-open:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
-.rcard-img { flex: 0 0 34%; max-width: 200px; border-radius: 13px 0 0 13px; }
-.rcard-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; padding: 12px 12px 6px 14px; }
-.rcard-title { font-weight: 700; font-size: 1.05rem; line-height: 1.3; overflow: hidden; overflow-wrap: anywhere;
+.rcard-img { flex: none; width: 100%; aspect-ratio: 16 / 10; border-radius: 13px 13px 0 0; }
+.rcard-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; padding: 12px 14px 4px; }
+.rcard-title { font-weight: 700; font-size: 1.0625rem; line-height: 1.3; overflow: hidden; overflow-wrap: anywhere;
   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; max-height: 2.6em; }
-.rcard-sum { color: var(--muted); font-size: .875rem; line-height: 1.35; }
-.rcard-sum .nowrap { white-space: nowrap; }
+.rcard-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+.rcard-sum { color: var(--muted); font-size: .8125rem; line-height: 1.35; }
+.pill { display: inline-block; padding: 3px 10px; border-radius: 99px; font-size: .75rem; font-weight: 700; line-height: 1.3; white-space: nowrap; }
+.pill-todo { background: var(--warn-bg); color: var(--cue-near); }
+.pill-ready { background: var(--tag-lunch-bg); color: var(--tag-lunch-fg); }
+.pill-empty { background: var(--tag-owner-bg); color: var(--muted); }
+.rcard-bar { display: block; height: 5px; border-radius: 3px; overflow: hidden; background: var(--track); }
+.rcard-bar i { display: block; height: 100%; background: var(--accent); }
+.rcard-matched { color: var(--muted); font-size: .8125rem; }
 .rcard-chips { display: flex; flex-wrap: wrap; align-items: center; align-content: flex-end; gap: 4px; margin-top: auto;
   min-height: 44px; padding: 4px 44px 2px 0; }
-.compact .rcard-open { min-height: 112px; }
-.compact .rcard-img { flex-basis: 64px; }
+.compact .rcard-img { aspect-ratio: auto; height: 72px; }
 .compact .ph-glyph { width: 28px; }
+@media (max-width: 640px) {
+  .card-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .rcard-img { aspect-ratio: 4 / 3; }
+  .rcard-body { gap: 4px; padding: 8px 10px 2px; }
+  .rcard-title { font-size: .875rem; }
+  .rcard-sum { flex-basis: 100%; font-size: .75rem; }
+  .pill { padding: 2px 8px; font-size: .6875rem; }
+  .rcard-matched { font-size: .75rem; }
+}
 .tag { display: inline-block; max-width: 100%; padding: 1px 9px; border-radius: 99px; font-size: .75rem; font-weight: 600; line-height: 1.6;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; background: var(--tag-owner-bg); color: var(--tag-owner-fg); }
 .tag-breakfast { background: var(--tag-breakfast-bg); color: var(--tag-breakfast-fg); }
@@ -682,14 +698,9 @@ body.has-undo main { padding-bottom: 96px; }  /* room to scroll the last rows ab
 .hero-menu .card-menu, .hero-menu .card-menu.up { top: calc(100% + 4px); bottom: auto; right: 0; left: auto; }
 
 @media (min-width: 900px) {
-  .card-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
   .screen.recipes { max-width: 1100px; }
   .screen.recipes > .recipes-actions, .screen.recipes > .sub, .screen.recipes > .saved-filter { max-width: 640px; }
   .recipes .show-more { width: auto; min-width: 240px; }
-}
-@media (min-width: 1300px) {
-  .card-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .screen.recipes { max-width: none; }
 }
 
 /* Recipe screen ingredients (v77, issue #49): one compact line per ingredient, the + and Claude + at the right, the three dot menu last.
@@ -1003,3 +1014,76 @@ label.btn.busy { opacity: .5; pointer-events: none; }
 .describe-add { display: block; margin: 0 0 4px; text-decoration: none; font-size: 1rem; font-weight: 600; }
 .describe-note { margin-top: 4px; }
 @media (max-width: 379px) { .portion-label { display: none; } }
+
+/* Pantry (v110), after openPantry: a search row with Scan beside it, one rounded card holding the list with rows split by a thin
+   line (bold name, a small pill, muted detail lines), and big option cards for results and the ways to add. Theme colors only. */
+.ptop { display: flex; gap: 8px; align-items: center; margin: 14px 0; }
+.ptop input { flex: 1; min-width: 0; margin: 0; }
+.ptop .btn { flex: none; margin: 0; padding: 8px 16px; }
+.pantry-card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 16px; margin: 14px 0; box-shadow: var(--card-shadow); }
+.pantry-card > p:first-child, .pantry-card > h2:first-child { margin-top: 0; }
+.pantry-card .more { margin: 4px 0 0; }
+.pantry-card .more > .field { padding: 0 12px; }
+.pantry-list { list-style: none; padding: 2px 16px; }
+.pantry-item + .pantry-item { border-top: 1px solid var(--line); }
+.pantry-open { display: block; width: 100%; min-height: 44px; padding: 10px 0; border: 0; background: transparent; color: inherit; font: inherit;
+  text-align: left; cursor: pointer; border-radius: 8px; }
+.pantry-open small, .optbtn small { display: block; color: var(--muted); font-size: .875rem; overflow-wrap: anywhere; }
+.pantry-name { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 8px; }
+.pantry-name b { overflow-wrap: anywhere; }
+.pantry-tag { flex: none; }
+.pantry-tag.in { background: var(--tag-lunch-bg); color: var(--tag-lunch-fg); }
+.pantry-add { margin-left: auto; color: var(--accent); font-size: .875rem; font-weight: 600; }
+.pantry-empty .optbtn { margin: 12px 0 0; }
+.pantry-results { margin: 12px 0 0; }
+.pantry-sources { margin: 0 0 12px; }
+.pantry-manual-link { display: block; margin: 0 auto; }
+.optbtn { display: block; width: 100%; min-height: 44px; margin: 0 0 10px; padding: 14px 16px; text-align: left; background: var(--card); color: var(--text);
+  border: 1px solid var(--line); border-radius: 12px; font: inherit; cursor: pointer; }
+.optbtn:hover, .optbtn:focus-visible { border-color: var(--accent); }
+.optbtn b { display: block; font-size: 1.0625rem; }
+.pantry-name b { display: inline; }
+.optbtn.in-pantry { cursor: default; }
+.optbtn.in-pantry:hover { border-color: var(--line); }
+.optbtn:disabled { opacity: .6; cursor: default; }
+.screen.pantry > .btn.primary { width: 100%; margin-top: 8px; }
+
+/* A recipe in steps (v110): Add Recipe, Add Ingredients, Quick Scan and Review Ingredients in the Pantry's look (rounded cards, thin
+   dividers, option cards), with openPantry's colored left edge on the line under review. Theme colors only. */
+.recipe-new .recipe-create, .recipe-fill .fill-add, .quick-done { width: 100%; margin: 8px 0 12px; }
+.recipe-fill-acts { margin: 12px 0; }
+.fill-acts { gap: 8px; }
+.fill-acts .fill-add { width: auto; flex: 1 1 200px; margin: 0; }
+.scan-item, .missed-item, .season-item { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 44px; padding: 8px 0; }
+.scan-code { min-width: 0; }
+.scan-code b { display: block; overflow-wrap: anywhere; }
+.scan-code small { display: block; color: var(--muted); font-size: .875rem; }
+.missed-acts { flex: none; justify-content: flex-end; gap: 6px; }
+.fill-missed { border-left: 4px solid var(--over); }
+.quick-scan { margin: 14px 0 0; }
+.review-pos { margin: 0 0 4px; color: var(--muted); font-size: .875rem; font-weight: 600; }
+.review-line { margin: 0 0 12px; font-size: 1.25rem; overflow-wrap: anywhere; }
+.review-offer, .review-none { margin: 0 0 12px; padding: 10px 12px; border: 1px solid var(--line); border-left: 4px solid var(--accent); border-radius: 10px; background: var(--bg); }
+.review-none { border-left-color: var(--over); color: var(--text); }
+.review-offer b { display: block; overflow-wrap: anywhere; }
+.review-offer small { display: block; color: var(--muted); font-size: .875rem; }
+.review-offer .review-offer-cap { margin-bottom: 2px; font-size: .75rem; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; }
+.review-acts { gap: 8px; }
+.review-cands-head { margin: 18px 0 8px; font-size: .8125rem; color: var(--muted); letter-spacing: .04em; text-transform: uppercase; }
+.review-claude { display: block; margin: 4px auto 0; }
+.review-seasonings { margin-top: 16px; }
+.review-seasonings > .sub, .season-list { margin: 0 14px 8px; padding: 0; list-style: none; }
+.season-item + .season-item, .scan-item + .scan-item, .missed-item + .missed-item { border-top: 1px solid var(--line); }
+/* Household (v111) */
+.hh-members { margin: 8px 0 12px; padding: 0; list-style: none; }
+.hh-members li { display: flex; justify-content: space-between; align-items: center; gap: 8px; min-height: 44px; }
+.hh-members li + li { border-top: 1px solid var(--line); }
+.hh-code { display: flex; align-items: center; gap: 12px; margin: 8px 0 4px; }
+.hh-code > span { color: var(--muted); font-size: .875rem; }
+.join-code { font-size: 1.25rem; font-weight: 700; letter-spacing: .12em; user-select: all; }
+.hh-leave { margin-top: 12px; }
+.hh-leave .row { flex-wrap: wrap; margin: 0; }
+.hh-admin-card h3 { margin: 0 0 4px; }
+.hh-add { margin: 8px 0 0; }
+.hh-add > select { flex: 1; min-width: 0; }
+.pantry-household { margin-top: 12px; }

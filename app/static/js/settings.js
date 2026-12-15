@@ -1,5 +1,5 @@
 // The Settings tab (v102, trimmed further in v103). Four controls in view (Calories, Carbs %, Protein %, Full Claude Use), then one Advanced fold with
-// everything else, then Open Admin (administrators) and Sign Out. Every control saves on its own: selects and switches at once,
+// everything else, then Household (v111), Open Admin (administrators) and Sign Out. Every control saves on its own: selects and switches at once,
 // typed boxes after a pause or when left (dom.js autoSave). There are no Save buttons; done notices use the shared toast.
 import { api } from './api.js';
 import { toast } from './toast.js';
@@ -113,6 +113,7 @@ export async function renderSettings(root, ctx) {
     renderFullClaude(s, null, async (on) => { await ctx.saveSettings({ full_claude: on }); }),
     advanced,
     h('div', { class: 'settings-end' },
+      h('button', { class: 'btn', type: 'button', onclick: () => ctx.go('household') }, 'Household'),
       ctx.user && ctx.user.is_admin ? h('button', { class: 'btn', type: 'button', onclick: () => ctx.go('admin') }, 'Open Admin') : null,
       h('button', { class: 'btn', type: 'button', onclick: ctx.signOut }, 'Sign Out'))));
 }

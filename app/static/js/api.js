@@ -161,5 +161,25 @@ export const api = {
   describe: (text, meal, signal) => request('POST', '/api/describe', { json: { text, meal: meal || null, day: day() }, signal }),
   describeItem: (body) => send('POST', '/api/describe/item', body),  // Swap and Add Foods on the result list, no Claude
   logBatch: (body) => send('POST', '/api/entries/batch', { day: day(), ...body }),
+  // Pantry (v110): the household's items, Search Database (the only live Open Food Facts and USDA search) and adding one.
+  // No household is a 400 with a plain message on the search and add routes; the list answers household null with a note.
+  pantry: () => get('/api/pantry'),
+  pantrySearch: (q, source) => get('/api/pantry/search_database', { q, source: source && source !== 'all' ? source : null }),
+  pantryBarcode: (code) => get('/api/pantry/search_database/barcode/' + encodeURIComponent(code)),
+  addToPantry: (food) => send('POST', '/api/pantry', food),
   matchIngredients: (mealId, ids) => send('POST', '/api/recipes/' + mealId + '/match', { item_ids: ids }),
+  // A recipe in steps (v110): created empty, filled in one or more batches (typed lines and scans), then reviewed one line at a time.
+  newMeal: (body) => send('POST', '/api/meals/new', body),
+  addRecipeLines: (mealId, body) => send('POST', '/api/recipes/' + mealId + '/lines', body),
+  reviewMatch: (mealId, body) => send('POST', '/api/recipes/' + mealId + '/review/match', body || {}),
+  reviewNext: (mealId, after) => get('/api/recipes/' + mealId + '/review/next', after != null ? { after } : undefined),
+  reviewDecide: (mealId, itemId, body) => send('POST', '/api/recipes/' + mealId + '/review/' + itemId, body),
+  // Households (v111): the Household screen. mine is null when the user is in none; create and join move the user (no error).
+  myHousehold: () => get('/api/households/mine'),
+  createHousehold: (name) => send('POST', '/api/households', { name }),
+  joinHousehold: (joinCode) => send('POST', '/api/households/join', { join_code: joinCode }),
+  leaveHousehold: (id) => request('DELETE', '/api/households/' + id + '/leave'),
+  adminHouseholds: () => get('/api/admin/households'),
+  adminAddMember: (id, userId) => send('POST', '/api/admin/households/' + id + '/members', { user_id: userId }),
+  adminRemoveMember: (id, userId) => request('DELETE', '/api/admin/households/' + id + '/members/' + userId),
 };

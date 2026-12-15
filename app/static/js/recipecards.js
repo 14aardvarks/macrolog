@@ -38,6 +38,35 @@ export function cardChips(meal) {
   return out;
 }
 
+// ---------- the card look after openPantry (v110): a status pill, the per serving numbers, a matched bar ----------
+
+// The status pill: No Ingredients (an empty recipe, just created), "3 To Match" while lines wait for a food, else Ready.
+// kind: empty | todo | ready (the pill's colors, all from the theme).
+export function cardStatus(meal) {
+  const m = meal || {};
+  if (!ingredientCount(m)) return { kind: 'empty', label: 'No Ingredients' };
+  const open = Math.max(0, (m.needed || 0) - (m.matched || 0));
+  if (open) return { kind: 'todo', label: open + ' To Match' };
+  return { kind: 'ready', label: 'Ready' };
+}
+
+// The matched bar: { matched, total, pct, text } over the lines that count (needed); total 0 shows no bar.
+export function cardProgress(meal) {
+  const m = meal || {};
+  const total = m.needed || 0;
+  const matched = Math.min(m.matched || 0, total);
+  return { matched, total, pct: total ? Math.round((matched / total) * 100) : 0, text: total ? matched + ' of ' + plural(total, 'ingredient') + ' matched' : '' };
+}
+
+// The line beside the pill: "520 kcal · 32 g protein per serving", else the servings ("4 servings").
+export function cardMacros(meal, fmt = (v) => fmtNum(v, 0)) {
+  const m = meal || {};
+  const per = m.per_serving || {};
+  const n = m.servings > 0 ? m.servings : 1;
+  if (per.kcal == null || !ingredientCount(m)) return servingText(n) + (n === 1 ? ' serving' : ' servings');
+  return fmt(per.kcal) + ' kcal' + (per.protein != null ? ' · ' + fmt(per.protein) + ' g protein' : '') + ' per serving';
+}
+
 // The accessible name of the card button: the title, the summary and the chips, so nothing depends on color.
 export function cardLabel(meal) {
   const chips = cardChips(meal).map((c) => c.label);

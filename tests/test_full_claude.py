@@ -7,7 +7,7 @@ import pytest
 from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 
-from app import ai, core, db, deps, lookup, recipe_ai
+from app import ai, core, db, deps, lookup, pantry, recipe_ai
 
 SECRET = "sk-ant-secret-key-123"
 SOUP = {"source": "custom", "name": "Lentil Soup", "serving_amount": 1, "serving_unit": "cup", "serving_g": 240,
@@ -30,6 +30,7 @@ def env(tmp_path, monkeypatch):
     with db.conn() as c:
         db.init_shared(c)
         core.init(c)
+        pantry.init(c)  # v109 search scope reads households; no users yet, so nobody is in one
         ai.init(c)
         c.execute("INSERT INTO users(id, username) VALUES (1, 'a'), (2, 'b')")
     st = {"requests": [], "lookups": [], "reply": reply(ai.MICROS_TOOL_NAME, MICROS_REPLY), "source": None}

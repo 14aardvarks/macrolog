@@ -254,7 +254,7 @@ def test_match_search_resolves_cloves_and_cans_with_an_estimate(env):
     env["fdc"]["garlic"] = [{**food("Garlic, raw"), "source": "fdc", "source_id": "g1", "label_text": "100 g"}]
     m = saved_recipe(env, [{"text": "3 cloves garlic", "amount": 3, "unit": "clove", "name": "garlic"},
                            {"text": "2 large eggs", "amount": 2, "unit": "count", "name": "large eggs"}])
-    env["fdc"]["large eggs"] = [{**food("Egg, whole, raw"), "source": "fdc", "source_id": "e9", "label_text": "100 g"}]
+    env["fdc"]["large eggs"] = [{**food("Large eggs, whole, raw"), "source": "fdc", "source_id": "e9", "label_text": "100 g"}]
     p = env["c"].post(f"/api/recipes/{m['id']}/match-search", json={"item_ids": [i["id"] for i in m["items"]]}).json()["proposals"]
     assert [(x["amount"], x["unit"], x["check"], x["estimated"], x["estimate_source"], x["weight_source"]) for x in p] == [
         (3, "clove", False, True, "table", "table"), (2, "large", False, True, "table", "table")]
@@ -380,14 +380,14 @@ def test_portions_fail_soft_and_try_again_later(env, monkeypatch):
     assert env["c"].get(f"/api/foods/{f['id']}/units").json()["units"][0]["source"] == "fdc"
 
 
-def test_search_saves_off_package_sizes(env, monkeypatch):
+def test_saved_off_food_keeps_its_package_sizes(env, monkeypatch):
     off = lookup.off_food("123", {"code": "123", "product_name": "Black beans", "nutriments": {"energy-kcal_100g": 91, "carbohydrates_100g": 16,
                                                                                               "proteins_100g": 6, "fat_100g": 0.3},
                                   "product_quantity": 439, "packaging": "Can"})
     assert off["portions"] == [{"unit": "can", "grams": 439}, {"unit": "package", "grams": 439}]
-    env["off"]["black beans"] = [off]
-    found = env["c"].get("/api/foods/search", params={"q": "black beans"}).json()["results"]
-    units_ = {u["unit"]: u for u in env["c"].get(f"/api/foods/{found[0]['id']}/units").json()["units"]}
+    with db.conn() as c:  # v109: search no longer saves OFF foods live; saving one (Search Database, later) keeps its sizes
+        saved = core.save_food(c, core.normalize_food(off), off["portions"])
+    units_ = {u["unit"]: u for u in env["c"].get(f"/api/foods/{saved['id']}/units").json()["units"]}
     assert (units_["can"]["grams"], units_["can"]["source"]) == (439, "off")  # beats the standard 425 g can
 
 

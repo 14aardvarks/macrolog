@@ -21,16 +21,23 @@ export const ROUTES = [
   { name: 'picker', path: ['add', 'food', ':id'], key: 'foodId', query: ['meal'], tab: 'add' },
   { name: 'meal', path: ['add', 'recipe', ':id'], key: 'mealId', query: ['meal'], tab: 'add' },
   { name: 'recipes', path: ['recipes'], tab: 'recipes' },
+  { name: 'recipenew', path: ['recipes', 'new'], tab: 'recipes' },  // v110: a recipe starts as a name, then ingredients are added
   { name: 'recipeview', path: ['recipes', ':id'], key: 'mealId', tab: 'recipes' },
   { name: 'cooking', path: ['recipes', ':id', 'cooking'], key: 'mealId', tab: 'recipes' },
+  { name: 'recipefill', path: ['recipes', ':id', 'add'], key: 'mealId', tab: 'recipes' },  // Add Ingredients: quick scan or typed lines
+  { name: 'recipereview', path: ['recipes', ':id', 'review'], key: 'mealId', tab: 'recipes' },  // one ingredient at a time
   { name: 'settings', path: ['settings'], tab: 'settings' },
+  { name: 'household', path: ['settings', 'household'], tab: 'settings' },  // Household (v111): create, join, leave; admins move anyone
   { name: 'saved', path: ['add', 'my-foods'], tab: 'add' },  // My Foods (v92): part of Add, no longer of Settings
   { name: 'saved', path: ['saved'], tab: 'add' },  // the old address still opens it
   { name: 'admin', path: ['admin'], tab: 'settings' },
+  { name: 'pantry', path: ['pantry'], tab: 'pantry' },  // Pantry (v110): the household's own items
+  { name: 'pantrysearch', path: ['pantry', 'search'], tab: 'pantry' },  // Search Database; the query is not kept in the URL
 ];
 
 // The tab of screens without a URL of their own; every other screen belongs to Add.
-const TAB_OF = { editfood: 'add', import: 'recipes', importreview: 'recipes', match: 'recipes', recipe: 'recipes' };
+const TAB_OF = { editfood: 'add', import: 'recipes', importreview: 'recipes', match: 'recipes', recipe: 'recipes',
+  pantryscan: 'pantry', pantrycode: 'pantry', pantrymanual: 'pantry', recipescan: 'recipes' };
 
 export const tabOf = (name) => {
   const r = ROUTES.find((x) => x.name === name);

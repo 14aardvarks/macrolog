@@ -27,6 +27,7 @@ const bar = (ctx) => h('div', { class: 'bar' }, h('button', { class: 'btn ghost'
 // is not replaced until the new read succeeds, so Back, Cancel and a failed read leave it exactly as it was.
 export async function renderImport(root, ctx, params) {
   const rerun = !!(params && params.rerun && canRerun(ctx.flow.draft));
+  const into = ctx.flow.target != null;  // v110: reading ingredients for a recipe that exists (Add Ingredients, Read a Recipe)
   if (rerun) Object.assign(ctx.flow.input, rerunInput(ctx.flow.input, ctx.flow.draft));
   const input = ctx.flow.input;
   let st = null;
@@ -168,7 +169,7 @@ export async function renderImport(root, ctx, params) {
   area.addEventListener('keydown', (e) => { if (e.key === 'Enter' && inputKind(area.value) === 'url') { e.preventDefault(); readAny(); } });
 
   // Import B11: the note sits above Read and Photos, because photos are read the moment they are picked.
-  root.appendChild(h('section', { class: 'screen import' }, bar(ctx), h('h1', null, rerun ? RERUN_LABEL : 'Add Recipe'),
+  root.appendChild(h('section', { class: 'screen import' }, bar(ctx), h('h1', null, rerun ? RERUN_LABEL : into ? 'Read a Recipe' : 'Add Recipe'),
     rerun ? h('p', { class: 'sub' }, RERUN_TEXT) : null,
     h('label', { class: 'field', for: 'import-box' }, h('span', null, urlOn ? 'Web address or recipe text' : 'Recipe text'), area),
     help,
@@ -177,7 +178,7 @@ export async function renderImport(root, ctx, params) {
     h('div', { class: 'row wrap import-acts' }, readBtn, photosBtn, stopBtn, cancelRerun),
     splitBtn ? h('p', { class: 'import-alt' }, splitBtn) : null,
     status,
-    rerun ? null : h('p', { class: 'import-alt import-foods' }, h('button', { class: 'link-btn', type: 'button', onclick: () => { input.text = ''; input.url = ''; input.note = ''; input.files = null; ctx.newRecipe(true); } }, 'Start From Foods'))));
+    rerun || into ? null : h('p', { class: 'import-alt import-foods' }, h('button', { class: 'link-btn', type: 'button', onclick: () => { input.text = ''; input.url = ''; input.note = ''; input.files = null; ctx.newRecipe(true); } }, 'Start From Foods'))));
   if (rerun) { noteBox.open = true; note.input.focus(); }
   return () => { gone = true; gate.leave(); clearInterval(timer); };
 }
@@ -199,6 +200,7 @@ const previewKey = (r) => String(r.unit || '').trim().toLowerCase() + '|' + Stri
 export function renderReview(root, ctx) {
   const draft = ctx.flow.draft;
   if (!draft) { ctx.go('import', {}, true); return; }
+  const into = ctx.flow.target != null;  // v110: the lines are added to a recipe that exists, so no name, servings or photo here
   const status = h('div', { 'aria-live': 'polite' });
   if (!String(draft.name || '').trim()) draft.name = fallbackName(draft.sourceUrl, new Date());  // Save is never blocked on a name
   const name = field('Recipe name', { value: draft.name, autocomplete: 'off' });
@@ -290,7 +292,21 @@ export function renderReview(root, ctx) {
     if (focusLast) { const last = list.querySelector('li:last-child .review-name') || list.querySelector('li:last-child .review-amount'); if (last) last.focus(); }
     lookup();
   }
+  // v110: Add Ingredients sends the checked lines to the recipe (POST /api/recipes/{id}/lines); the method fills empty Steps.
+  const addInto = async () => {
+    const r = reviewBody({ ...draft, name: draft.name || 'Recipe', servings: '' });
+    if (r.error) { show(status, message(r.error, 'error')); return; }
+    save.disabled = true;
+    show(status, message('Adding...'));
+    let out;
+    try { out = await api.addRecipeLines(ctx.flow.target, { ingredients: r.body.ingredients }); } catch (e) { save.disabled = false; show(status, message(e.message, 'error')); return; }
+    if (r.body.steps.length && out.recipe && !(out.recipe.steps || []).length) {
+      try { await api.patchMeal(ctx.flow.target, { steps: r.body.steps }); } catch (e) { /* the ingredients are in; steps can be added on the recipe screen */ }
+    }
+    ctx.flow.added(out.recipe || { id: ctx.flow.target });
+  };
   const save = h('button', { class: 'btn primary review-save', type: 'button', onclick: async () => {
+    if (into) { await addInto(); return; }
     const r = reviewBody(draft);
     if (r.error) { show(status, message(r.error, 'error')); if (!String(draft.name || '').trim()) name.input.focus(); return; }
     save.disabled = true;
@@ -301,21 +317,21 @@ export function renderReview(root, ctx) {
       try { await api.mealPhoto(meal.id, draft.photoBlob); } catch (e) { /* the recipe is saved; the photo can be added later */ }
     }
     ctx.flow.saved(meal);
-  } }, 'Save Recipe');
+  } }, into ? 'Add Ingredients' : 'Save Recipe');
   const nSteps = (draft.steps || []).filter((x) => String(x).trim()).length;
   const steps = h('details', { class: 'more review-steps' }, h('summary', null, nSteps ? 'Steps (' + nSteps + ')' : 'Steps'),
     h('p', { class: 'sub' }, 'The method, in order. Steps are notes only and never change the nutrition.'),
     stepsEditor(draft));
 
-  root.appendChild(h('section', { class: 'screen import review' }, bar(ctx), h('h1', null, 'Check the Recipe'),
-    h('p', { class: 'sub' }, sentence('Check the amounts and units, tap a name to change it, then Save Recipe')),
+  root.appendChild(h('section', { class: 'screen import review' }, bar(ctx), h('h1', null, into ? 'Check the Ingredients' : 'Check the Recipe'),
+    h('p', { class: 'sub' }, sentence('Check the amounts and units, tap a name to change it, then ' + (into ? 'Add Ingredients' : 'Save Recipe'))),
     sourceNode(draft.sourceUrl),
     warns.length ? h('ul', { class: 'warnings' }, warns) : null,
-    h('div', { class: 'review-head' }, name, servings),
+    into ? null : h('div', { class: 'review-head' }, name, servings),
     h('h2', null, 'Ingredients'), list,
     h('button', { class: 'btn', type: 'button', onclick: () => { const r = blankRow(); draft.rows.push(r); openRow = r; paintRows(true); } }, 'Add Ingredient'),
     steps,
-    importPhotoChoice(draft),
+    into ? null : importPhotoChoice(draft),
     status,
     h('div', { class: 'row wrap review-foot' }, save,
       canRerun(draft) ? h('button', { class: 'btn', type: 'button', onclick: () => { ctx.go('import', { rerun: true }); } }, RERUN_LABEL) : null,

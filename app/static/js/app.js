@@ -38,11 +38,15 @@ import { showPhotoPrompt } from './photoprompt.js';
 import { plusButton, logFood, logRecipe, logGroupAgain, logAll, copyTo, logQuickKcal } from './quicklog.js';
 import { tabOf, routeUrl, formatRoute, startRoute } from './routes.js';
 import { renderDescribe, renderDescribeResult, describeSwap, describeIcon, clearDescribe } from './describe.js';
+import { renderPantry, renderPantrySearch, renderPantryCode, renderPantryManual } from './pantry.js';
+import { renderHousehold } from './household.js';
+import { renderRecipeNew, renderRecipeFill, quickScanList } from './recipebuild.js';
+import { renderRecipeReview } from './recipereview.js';
 
 const main = document.getElementById('main');
 const nav = document.getElementById('nav');
 const state = { user: null, settings: { start_screen: 'today', default_meal: null, amount_format: 'fraction', full_claude: false }, display: DEFAULT_DISPLAY, cleanup: null, depth: 0, draft: null, recipe: null, addQuery: '', labelFiles: null, aiSt: null, claude: null, fallback: null,
-  importInput: null, importDraft: null, importBase: 0, proposals: {}, marks: {}, matchFocus: null, hold: null };  // Import Recipe and matching on the recipe screen  // addQuery (the last Add search), aiSt (last /api/ai/status) and claude (last Claude estimate) live for the session only
+  importInput: null, importDraft: null, importBase: 0, importTarget: null, proposals: {}, marks: {}, matchFocus: null, hold: null };  // Import Recipe and matching on the recipe screen  // addQuery (the last Add search), aiSt (last /api/ai/status) and claude (last Claude estimate) live for the session only
 const FINDER = ['add', 'picker', 'scan', 'lookup', 'manual', 'ai'];  // screens New Recipe and the recipe screen's Search Another borrow from Add
 
 // The bottom bar button to mark: params.nav when a screen is opened from another tab, the Recipes tab while a recipe
@@ -84,7 +88,15 @@ const ctx = {
   takeLabelFiles() { const f = state.labelFiles; state.labelFiles = null; return f; },
   // Recipes tab buttons. Import remembers where it started so Save Recipe and Cancel come back to the Recipes tab.
   newRecipe: (replace) => { state.recipe = newRecipeDraft(); return go('recipe', {}, replace === true); },  // Start From Foods replaces Add Recipe
-  importRecipe: () => { state.importBase = state.depth; return go('import', {}); },
+  // replace: Add Recipe's Read a Whole Recipe takes that screen's place, so Save Recipe and Cancel return to the Recipes tab.
+  importRecipe: (replace) => {
+    const r = replace === true;
+    state.importBase = r ? Math.max(0, state.depth - 1) : state.depth;
+    state.importTarget = null;
+    return go('import', {}, r);
+  },
+  // v110: the same import screens, reading ingredients for a recipe that exists (Add Ingredients, Read a Recipe).
+  importInto: (mealId) => { state.importBase = state.depth; state.importTarget = mealId; state.importDraft = null; state.importInput = null; return go('import', {}); },
   defaultMeal: () => defaultMeal(),
   // Go back n history steps, then run fn (Describe's Log All leaves its two screens for Today).
   leave: (n, fn) => backThen(n, fn),
@@ -134,6 +146,15 @@ const ctx = {
       backThen(state.depth - state.importBase, () => go('recipeview', { mealId: meal.id, saved: true }));
     },
     cancel() { state.importDraft = null; state.importInput = null; backThen(state.depth - state.importBase, () => {}); },
+    // v110: the recipe the import adds to (null: the import makes a new recipe), and Add Ingredients done: back to Add Ingredients,
+    // then the one line at a time review of what came in.
+    get target() { return state.importTarget; },
+    added(meal) {
+      state.importDraft = null;
+      state.importInput = null;
+      state.importTarget = null;
+      backThen(state.depth - state.importBase, () => go('recipereview', { mealId: meal.id, back: 2 }));
+    },
     proposals(id) { return state.proposals[id] || (state.proposals[id] = {}); },
     // Rows accepted this session from an earlier recipe's match, so their collapsed line still says From Previous Recipe.
     marks(id) { return state.marks[id] || (state.marks[id] = {}); },
@@ -1036,6 +1057,30 @@ const SCREENS = {
   describe: (root, p) => renderDescribe(root, p, ctx),
   describeresult: (root, p) => renderDescribeResult(root, p, ctx),
   scan: (root, p) => { const auto = !!p.autostart; p.autostart = false; return renderScan(root, ctx, { autostart: auto }); },
+  // Pantry (v110). Its Scan borrows Add's scanner; a found code opens the Search Database results in the scanner's place.
+  pantry: (root) => renderPantry(root, ctx),
+  pantrysearch: (root, p) => renderPantrySearch(root, p, ctx),
+  pantrycode: (root, p) => renderPantryCode(root, p, ctx),
+  pantrymanual: (root, p) => renderPantryManual(root, p, ctx),
+  household: (root) => renderHousehold(root, ctx),  // Household (v111), opened from Settings and from the Pantry with no household
+  // A recipe in steps (v110): Add Recipe (a name), Add Ingredients (Quick Scan, typed lines, Read a Recipe), then the review.
+  recipenew: (root, p) => renderRecipeNew(root, p, ctx),
+  recipefill: (root, p) => renderRecipeFill(root, p, ctx),
+  recipereview: (root, p) => renderRecipeReview(root, p, ctx),
+  // Quick Scan borrows Add's scanner in continuous mode: each new code joins the list under the camera, no stop and no question.
+  recipescan: (root, p) => {
+    const auto = !!p.autostart;
+    p.autostart = false;
+    const list = quickScanList(p.mealId, ctx);
+    const scanCtx = Object.assign(Object.create(ctx), { lookup: list.add, readLabel: null });
+    return renderScan(root, scanCtx, { autostart: auto, continuous: true, title: 'Quick Scan', extra: list.el });
+  },
+  pantryscan: (root, p) => {
+    const auto = !!p.autostart;
+    p.autostart = false;
+    const scanCtx = Object.assign(Object.create(ctx), { lookup: (code) => go('pantrycode', { code }, true), readLabel: null });
+    return renderScan(root, scanCtx, { autostart: auto });
+  },
   ai: (root, p) => renderAi(root, p, ctx),
   import: (root, p) => renderImport(root, ctx, p),
   importreview: (root) => renderReview(root, ctx),

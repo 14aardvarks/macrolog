@@ -75,7 +75,7 @@ def test_rows_without_an_earlier_match_search_as_before(env):
                             "serving_g": 125, "label_text": "1 cup (125 g)", "kcal": 455, "carbs": 95, "protein": 13, "fat": 1.2}]
     p = search(env, recipe(env, ["tomato", "flour"]))
     assert p[0]["from_previous"] is True and "from_previous" not in p[1]
-    assert p[1]["food"]["name"] == "Wheat flour" and p[1]["note"].endswith("USDA")
+    assert p[1]["food"]["name"] == "Wheat flour" and p[1]["note"].endswith("Whole Foods")
 
 
 def test_most_recent_recipe_wins_even_over_a_more_frequent_food(env):

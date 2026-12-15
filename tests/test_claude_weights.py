@@ -3,7 +3,7 @@ the user's own estimated food_units rows (source ai). Claude and the lookups are
 import pytest
 
 from app import core, db, recipe_ai, units
-from tests.test_recipe_ai import env, reply, saved_recipe, usage_count  # noqa: F401
+from tests.test_recipe_ai import env, reply, saved_recipe, usage_count, whole_foods  # noqa: F401
 
 ROOT = {"source": "fdc", "source_id": "r1", "name": "Mystery root", "serving_amount": 100, "serving_unit": "g", "label_text": "100 g",
         "kcal": 100, "carbs": 20, "protein": 2, "fat": 1}
@@ -94,9 +94,7 @@ def test_rejected_density_keeps_the_guess(env, d):
 
 
 def test_users_own_weight_wins_and_is_never_overwritten(env):
-    env["fdc"]["mystery root"] = [ROOT]
-    with db.conn() as c:
-        f = core.save_food(c, core.normalize_food(ROOT))
+    f = whole_foods([ROOT])[0]  # the Whole Foods copy matching finds (v109)
     env["c"].put(f"/api/foods/{f['id']}/units", json={"unit": "clove", "grams": 4})
     _, r = run(env, [CLOVE_LINE], answer(unit_grams={"unit": "clove", "grams": 5, "confidence": "high"}))
     p = r.json()["proposals"][0]

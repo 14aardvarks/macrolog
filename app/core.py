@@ -6,7 +6,6 @@ macros at log time, so later food changes never rewrite history.
 """
 from __future__ import annotations
 
-import asyncio
 import json
 import math
 import re
@@ -18,14 +17,14 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Body, Depends, HTTPException
 
-from . import db, deps, ingredients, lookup, units
+from . import db, deps, households, ingredients, lookup, units
 
 router = APIRouter(prefix="/api", dependencies=[Depends(deps.current_user)])
 CurrentUser = Annotated[dict, Depends(deps.current_user)]
 
 MEALS = ("breakfast", "lunch", "dinner", "snack", "dessert")
 SCREENS = ("today", "scan", "search", "ai")
-SOURCES = ("off", "fdc", "custom", "ai")
+SOURCES = ("off", "fdc", "custom", "ai", "pantry", "whole")
 MACROS = ("kcal", "carbs", "protein", "fat")
 # Micronutrients per label serving: (label, unit, default daily target, kind). A goal is a minimum to reach, a limit a
 # maximum to stay under. Null means unknown, never zero. fiber was there from the start, the rest were added later.
@@ -51,7 +50,8 @@ MEAL_ITEMS_BODY = """
   id INTEGER PRIMARY KEY, meal_id INTEGER NOT NULL REFERENCES meals(id) ON DELETE CASCADE,
   food_id INTEGER REFERENCES foods(id), amount REAL, unit TEXT, position INTEGER NOT NULL DEFAULT 0,
   src_text TEXT, src_amount REAL, src_unit TEXT, src_name TEXT, src_note TEXT, skipped INTEGER NOT NULL DEFAULT 0,
-  needs_check INTEGER NOT NULL DEFAULT 0, item_pkg_amount REAL, item_pkg_unit TEXT, item_was_amount REAL, item_was_unit TEXT, item_est TEXT"""
+  needs_check INTEGER NOT NULL DEFAULT 0, item_pkg_amount REAL, item_pkg_unit TEXT, item_was_amount REAL, item_was_unit TEXT, item_est TEXT,
+  auto_skip INTEGER, proposal TEXT"""
 # needs_check: a food is attached but its amount could not be worked out from the recipe line (for example "1 cup" of a
 # food known only by weight). It counts for nothing, like an unmatched row, until the user confirms an amount.
 # item_pkg_amount and item_pkg_unit: the size printed on one package of the line ("1 (15 oz) can" is 15 oz), null when none.
@@ -60,6 +60,9 @@ MEAL_ITEMS_BODY = """
 # item_est: the line's weight or volume is an import estimate (issue #55): "ai" when Claude turned a count, package or fuzzy unit
 # into it, "table" when the server did through the typical weight tables. item_was_* then hold the original wording (3 clove), so a
 # real portion (the user's own weight, USDA or Open Food Facts) replaces the estimate when the row is matched. Null = exact.
+# auto_skip (v110): 1 when the line was skipped automatically as a seasoning (recipe_ai.is_seasoning) as it was added; any skip
+# or unskip the user sends clears it. proposal (v110): the batch match's suggestion for an unmatched line, as JSON (the shape
+# match and match-search answer), kept until the line is matched, so it can be reviewed one line at a time. Null = none.
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS foods(
@@ -173,7 +176,8 @@ def init(c: sqlite3.Connection) -> None:
     item_cols = {r[1] for r in c.execute("PRAGMA table_info(meal_items)")}
     for col, kind in (("item_pkg_amount", "REAL"), ("item_pkg_unit", "TEXT"),  # databases made before printed package sizes (null = none)
                       ("item_was_amount", "REAL"), ("item_was_unit", "TEXT"),  # and before Use Grams kept the line (null = none)
-                      ("item_est", "TEXT")):  # and before import estimates (issue #55, null = exact)
+                      ("item_est", "TEXT"),  # and before import estimates (issue #55, null = exact)
+                      ("auto_skip", "INTEGER"), ("proposal", "TEXT")):  # and before seasonings and one line at a time review (v110, null = none)
         if col not in item_cols:
             c.execute(f"ALTER TABLE meal_items ADD COLUMN {col} {kind}")
     c.execute("CREATE INDEX IF NOT EXISTS meal_items_meal ON meal_items(meal_id, position)")
@@ -406,6 +410,45 @@ def units_payload(c, food: dict, uid: int) -> dict:
 # deleted_foods(user_id, food_id) hides it from one user (the rule for shared Open Food Facts and USDA foods).
 # SQL fragment for a query over foods f, with one ? for the user id.
 VISIBLE = "f.deleted=0 AND f.id NOT IN (SELECT food_id FROM deleted_foods WHERE user_id=?)"
+OWNED_SOURCES = ("custom", "ai", "pantry", "whole")  # sources with an owner rule (owner_of); the rest are shared and anyone's
+
+
+def owner_of(c, uid: int):
+    """A check row -> bool: may uid change, delete or photograph this foods row as its owner. A Pantry food (v109) belongs to
+    every member of the household that owns it, a Whole Foods item to nobody (the shared curated set), a custom or Claude food
+    to the user who created it. Open Food Facts and USDA foods have no owner. The household is looked up once, and only when
+    a Pantry row is checked (databases without the v109 tables never get there)."""
+    hid: list = []
+
+    def owns(row) -> bool:
+        source = row["source"]
+        if source == "pantry":
+            if not hid:
+                hid.append(households.household_id(c, uid))
+            return row["household_id"] is not None and row["household_id"] == hid[0]
+        return source in ("custom", "ai") and row["created_by"] == uid
+    return owns
+
+
+def owns_food(c, uid: int, row) -> bool:
+    return owner_of(c, uid)(row)
+
+
+def search_scope(c, uid: int | None, source: str = "all") -> tuple[str, list, int | None]:
+    """(SQL fragment over foods f, its params, the user's household id) for candidate search (v109 search cutover).
+    source all: Pantry items of the user's household and Whole Foods, plus the custom and Claude foods the user made (so a food
+    made today is not lost before the Pantry screen exists). off or fdc: foods of that source already saved here, never the
+    network. Live Open Food Facts and USDA search is only for an explicit Search Database action, not this."""
+    hid = households.household_id(c, uid) if uid is not None else None
+    if source != "all":
+        return "f.source=?", [source], hid
+    return ("((f.source IN ('pantry','whole') AND (f.household_id IS NULL OR f.household_id=?)) "
+            "OR (f.source IN ('custom','ai') AND f.created_by=?))"), [hid, uid], hid
+
+
+# SQL CASE for "yours" (rank 0), with params (household id, user id): a Pantry food of my household (whoever in it added it),
+# else a custom or Claude food I made. A Whole Foods item is nobody's, so it ranks as ordinary.
+YOURS = "((f.source='pantry' AND f.household_id IS NOT NULL AND f.household_id=?) OR (f.source NOT IN ('pantry','whole') AND f.created_by=?))"
 
 
 def undelete(c, uid: int, food_id: int) -> None:
@@ -516,23 +559,24 @@ async def barcode(code: str, user: CurrentUser):
     ask = can_ask_ai(user["id"])
     if info["candidates"]:
         marks = ",".join("?" * len(info["candidates"]))
+        uid = user["id"]
         with db.conn() as c:
-            row = c.execute(f"SELECT * FROM foods WHERE barcode IN ({marks}) ORDER BY (source IN ('custom','ai')) DESC, id DESC LIMIT 1",
-                            info["candidates"]).fetchone()
+            scope, args, hid = search_scope(c, uid)
+            row = c.execute(f"SELECT f.* FROM foods f WHERE f.barcode IN ({marks}) AND {scope} ORDER BY {YOURS} DESC, f.id DESC LIMIT 1",
+                            [*info["candidates"], *args, hid, uid]).fetchone()
         if row:
             with db.conn() as c:
-                undelete(c, user["id"], row["id"])  # scanning a deleted food again brings it back
+                undelete(c, uid, row["id"])  # scanning a deleted food again brings it back
             return {"food": food_dict(row), "note": "", "valid": info["valid"], "can_ask_ai": ask}
-    res = await lookup.barcode(code)
-    food, note = res.get("food"), res.get("note") or ""
-    if food:
-        try:
-            with db.conn() as c:
-                food = save_food(c, normalize_food(food), food.get("portions"))
-                undelete(c, user["id"], food["id"])
-        except HTTPException as e:
-            food, note = None, f"Found a product but its data was unusable ({e.detail})"
-    return {"food": food, "note": note, "valid": bool(res.get("valid")), "can_ask_ai": ask}
+    # v109: no live Open Food Facts or USDA lookup on a miss (that is the Pantry screen's Search Database, lookup.barcode)
+    if not info["candidates"]:
+        return {"food": None, "note": info["note"], "valid": False, "can_ask_ai": ask}
+    note = "; ".join(n for n in (info["note"], NOT_FOUND_BARCODE) if n)
+    return {"food": None, "note": note, "valid": info["valid"], "can_ask_ai": ask}
+
+
+NOT_FOUND_BARCODE = "Not in your Pantry or Whole Foods."
+NOT_FOUND_SEARCH = "No match in your Pantry or Whole Foods."
 
 
 SEARCH_SOURCES = ("all", "off", "fdc")
@@ -565,27 +609,31 @@ def rank_rows(q: str, rows: list, group=None) -> list:
 
 @router.get("/foods/search")
 async def search_foods(user: CurrentUser, q: str = "", remote: int = 1, source: str = "all"):
-    """Local and favorite foods, plus remote results unless remote=0 (used while typing).
-    source: all (local foods of any source, then USDA and Open Food Facts), off or fdc (that source only, local and remote)."""
+    """My favorites and the foods in search scope (search_scope: my household's Pantry, Whole Foods and the custom and Claude
+    foods I made; source off or fdc: saved foods of that source). v109: never Open Food Facts or USDA live, whatever remote
+    says (kept so older clients still work); that is the Pantry screen's Search Database. A miss is an empty list with a note."""
     if source not in SEARCH_SOURCES:
         raise HTTPException(400, "source must be all, off or fdc")
     q = q.strip()
     if not q:
         return {"results": []}
     where, params = like_filter(q)
-    if source != "all":
-        where, params = f"{where} AND f.source=?", [*params, source]
     uid = user["id"]
     with db.conn() as c:
-        favs = c.execute(f"SELECT f.* FROM favorites v JOIN foods f ON f.id=v.food_id "
-                         f"WHERE v.user_id=? AND {where} AND {VISIBLE} ORDER BY f.name", [uid, *params, uid]).fetchall()
-        # Issue #58: my own past foods first. Foods I made, then foods I logged (most recent first) or put in one of my recipes,
-        # then everything else by name length. "own" tags them in the lists (Yours).
-        local = c.execute(f"SELECT f.*, CASE WHEN f.created_by=? THEN 0 WHEN lu.used_at IS NOT NULL THEN 1 "
+        scope, args, hid = search_scope(c, uid, source)
+        # A favorite stays findable whatever its source (I pinned it), but never another household's Pantry item
+        fav_where = f"{where} AND f.source=?" if source != "all" else where
+        fav_args = [*params, source] if source != "all" else params
+        favs = c.execute(f"SELECT f.* FROM favorites v JOIN foods f ON f.id=v.food_id WHERE v.user_id=? AND {fav_where} "
+                         f"AND (f.source<>'pantry' OR f.household_id=?) AND {VISIBLE} ORDER BY f.name",
+                         [uid, *fav_args, hid, uid]).fetchall()
+        # Issue #58: my own past foods first. My household's Pantry and the foods I made (YOURS), then foods I logged (most
+        # recent first) or put in one of my recipes, then everything else by name length. "own" tags them in the lists (Yours).
+        local = c.execute(f"SELECT f.*, CASE WHEN {YOURS} THEN 0 WHEN lu.used_at IS NOT NULL THEN 1 "
                           f"WHEN EXISTS(SELECT 1 FROM meal_items mi JOIN meals m ON m.id=mi.meal_id WHERE mi.food_id=f.id AND m.user_id=?) THEN 2 "
                           f"ELSE 3 END AS own_rank FROM foods f LEFT JOIN last_used lu ON lu.food_id=f.id AND lu.user_id=? "
-                          f"WHERE {where} AND {VISIBLE} ORDER BY own_rank, lu.used_at DESC, length(f.name), f.name LIMIT 80",
-                          [uid, uid, uid, *params, uid]).fetchall()
+                          f"WHERE {where} AND {scope} AND {VISIBLE} ORDER BY own_rank, lu.used_at DESC, length(f.name), f.name LIMIT 80",
+                          [hid, uid, uid, uid, *params, *args, uid]).fetchall()
         favs = rank_rows(q, favs)
         local = rank_rows(q, local, lambda r: r["own_rank"])[:20]
         mine = {r["id"] for r in favs} | {r["id"] for r in local if r["own_rank"] < 3}  # favorites are mine too
@@ -594,24 +642,7 @@ async def search_foods(user: CurrentUser, q: str = "", remote: int = 1, source: 
     results += [f for f in map(food_dict, local) if f["id"] not in seen]
     for f in results:
         f["own"] = f["id"] in mine
-    if not remote:
-        return {"results": results}
-    seen = {f["id"] for f in results}
-    if source == "all":  # both at once, USDA first as before; each returns [] on trouble
-        usda, off = await asyncio.gather(lookup.search(q), lookup.search_off(q))
-        found = [*usda, *off]
-    else:
-        found = await (lookup.search(q) if source == "fdc" else lookup.search_off(q))
-    with db.conn() as c:
-        for raw in found:
-            try:
-                saved = save_food(c, normalize_food(raw), raw.get("portions"))
-            except HTTPException:
-                continue  # unusable remote data is skipped, not fatal
-            if saved["id"] not in seen:
-                seen.add(saved["id"])
-                results.append({**saved, "own": False})
-    return {"results": results}
+    return {"results": results} if results else {"results": [], "note": NOT_FOUND_SEARCH}
 
 
 @router.post("/foods")
@@ -639,9 +670,10 @@ def missing_nutrients(user: CurrentUser, date: str | None = None, claude: bool =
     with db.conn() as c:
         rows = c.execute(f"SELECT DISTINCT f.* FROM entries e JOIN foods f ON f.id=e.food_id WHERE {where} AND ({blank} OR {no_kcal}) ORDER BY f.id",
                          args).fetchall()
+        owns = owner_of(c, uid)
+        rows = [r for r in rows if r["source"] not in OWNED_SOURCES or owns(r)]
     rows = [r for r in rows if food_dict(r)["kcal_estimated"] or any(r[k] is None for k in MICROS)]
-    ids = [r["id"] for r in rows if (r["source"] not in ("custom", "ai") or r["created_by"] == uid)
-           and (by_claude or lookup.refresh_kind(food_dict(r)))]
+    ids = [r["id"] for r in rows if by_claude or lookup.refresh_kind(lookup_origin(food_dict(r)))]
     return {"ids": ids, "total": len(ids)}
 
 
@@ -1814,7 +1846,9 @@ def item_dict(c, it, uid: int | None = None) -> dict:
                "weight_reason": None}
     check = it["food_id"] is not None and bool(it["needs_check"])
     base = {"id": it["id"], "food_id": it["food_id"], "amount": it["amount"], "unit": it["unit"], "src": src,
-            "skipped": bool(it["skipped"]), "matched": it["food_id"] is not None and not check, "check": check, "check_reason": None}
+            "skipped": bool(it["skipped"]), "matched": it["food_id"] is not None and not check, "check": check, "check_reason": None,
+            "auto_skipped": bool(it["auto_skip"]) and bool(it["skipped"]), "pending": row_pending(it),
+            "suggestion": row_proposal(it) if it["food_id"] is None else None}
     if it["food_id"] is None:
         if src and not it["skipped"]:  # a count, package or fuzzy unit no typical weight knows: it will need a check once matched
             src["weight_reason"] = unit_preview(src).get("reason")
@@ -1833,6 +1867,38 @@ def item_dict(c, it, uid: int | None = None) -> dict:
            "weight_grams": None if check else units.line_grams(food, it["amount"], it["unit"])}
     est = None if check else line_estimate(it, food, it["amount"], it["unit"])
     return {**out, **est} if est else out
+
+
+def row_pending(it) -> bool:
+    """A stored row that still needs a decision in the one line at a time review (v110): not skipped, and either no food yet or a
+    food whose amount is still to confirm (Check Amount). A line with no amount and no food (salt to taste) is a reference line
+    and is never pending, like Match leaves it out (audit 2)."""
+    if it["skipped"]:
+        return False
+    if it["food_id"] is not None:
+        return bool(it["needs_check"])
+    has_src = it["src_text"] is not None or it["src_name"] is not None
+    return not (has_src and it["src_amount"] is None)
+
+
+def row_proposal(it) -> dict | None:
+    """The stored batch match suggestion of a row (meal_items.proposal), or None when there is none or it cannot be read."""
+    try:
+        v = json.loads(it["proposal"]) if it["proposal"] else None
+    except ValueError:
+        return None
+    return v if isinstance(v, dict) else None
+
+
+def insert_item(c, meal_id: int, src: tuple, food_id: int | None = None, amount=None, unit=None, skipped: bool = False,
+                check: bool = False, auto_skip: bool = False) -> int:
+    """Append one row at the end of a recipe. src is import_row's tuple (or ten Nones for a row with no line)."""
+    pos = c.execute("SELECT COALESCE(MAX(position) + 1, 0) FROM meal_items WHERE meal_id=?", (meal_id,)).fetchone()[0]
+    cur = c.execute("INSERT INTO meal_items(meal_id, food_id, amount, unit, position, src_text, src_amount, src_unit, src_name, src_note,"
+                    " item_pkg_amount, item_pkg_unit, item_was_amount, item_was_unit, item_est, skipped, needs_check, auto_skip)"
+                    " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (meal_id, food_id, amount, unit, pos, *src, int(skipped), int(check), 1 if auto_skip else None))
+    return cur.lastrowid
 
 
 def line_estimate(it, food: dict, amount, unit) -> dict | None:
@@ -2057,7 +2123,8 @@ def meal_dict(c, row, user: dict | None = None) -> dict:
             "items": items, "kcal": r1(totals["kcal"]), "servings": servings, "totals": totals,
             "per_serving": {k: None if v is None else r2(v / servings) for k, v in totals.items()},
             "matched": matched, "needed": len(needed), "skipped": sum(1 for i in items if i["skipped"]), "references": len(refs),
-            "checks": sum(1 for i in needed if i["check"]), "steps": read_steps(row["steps"]),
+            "checks": sum(1 for i in needed if i["check"]), "pending": sum(1 for i in items if i["pending"]),
+            "auto_skipped": sum(1 for i in items if i["auto_skipped"]), "steps": read_steps(row["steps"]),
             "complete": complete, "yield": yld, "portions": ports, "cooked": cooked,
             "log_start": log_start(c, viewer, row["id"], ports),
             "ingredient_grams": ingredient_grams(items, complete),
@@ -2210,6 +2277,33 @@ def create_meal(user: CurrentUser, body: dict = Body(...)):
     steps = clean_steps(body.get("steps"))
     with db.conn() as c:
         return save_meal(c, user["id"], name, parse_items(c, body.get("items"), user["id"]), tags, steps)
+
+
+NEW_MEAL_KEYS = {"name", "servings", "meals", "steps", "cooked_g", "yield", "source_url"}
+
+
+@router.post("/meals/new")
+def new_meal(user: CurrentUser, body: dict = Body(...)):
+    """v110: create a recipe with no ingredients yet, just its name and optional servings, tags, steps, Claude's cooked weight
+    estimate (cooked_g), the user's own cooked weight (yield) and source URL. Ingredients are added afterwards, in one or more
+    passes (POST /api/recipes/{id}/lines, POST /api/meals/{id}/items), so a recipe can be started now and filled in later."""
+    if not isinstance(body, dict) or set(body) - NEW_MEAL_KEYS:
+        raise bad("Send name, and optionally servings, meals, steps, cooked_g, yield and source_url")
+    name = meal_name(body)
+    if len(name) > 200:
+        raise bad("name must be 200 characters or fewer")
+    tags = clean_tags(body.get("meals") or [])
+    servings = recipe_servings(body.get("servings"))
+    steps = clean_steps(body.get("steps"))
+    yld = recipe_yield(body.get("yield"))
+    source_url = None if body.get("source_url") in (None, "") else clean_source_url(body["source_url"])
+    cooked_g = cooked_import(body.get("cooked_g"))
+    with db.conn() as c:
+        cur = c.execute("INSERT INTO meals(user_id, name, meal, servings, steps, source_url, est_yield_g, yield_amount, yield_unit) "
+                        "VALUES(?,?,?,?,?,?,?,?,?)", (user["id"], name, tags[0] if tags else None, servings, steps_json(steps), source_url,
+                                                      cooked_g, yld and yld["amount"], yld and yld["unit"]))
+        c.executemany("INSERT INTO recipe_tags(meal_id, meal) VALUES(?,?)", [(cur.lastrowid, m) for m in tags])
+        return meal_dict(c, own_meal(c, user["id"], cur.lastrowid), user)
 
 
 def recipe_from_entries(uid: int, body: dict, only_meal: bool = False) -> dict:
@@ -2670,6 +2764,10 @@ def apply_item(c, item_id: int, body: dict, uid: int | None = None) -> None:
     a new amount on a row that already counted) drops Claude's cooked weight estimate; matching or unmatching does not."""
     before = c.execute("SELECT meal_id, food_id, amount, unit, skipped, needs_check FROM meal_items WHERE id=?", (item_id,)).fetchone()
     t0 = table_cooked(c, before["meal_id"]) if before else None
+    if "food_id" in body:  # v110: a match or unmatch is the decision, so the batch suggestion is used up
+        c.execute("UPDATE meal_items SET proposal=NULL WHERE id=?", (item_id,))
+    if "skipped" in body:  # the user's own skip or unskip replaces the seasoning guess
+        c.execute("UPDATE meal_items SET auto_skip=NULL WHERE id=?", (item_id,))
     if "food_id" in body and body["food_id"] is None:
         row = c.execute("SELECT mi.src_text, mi.src_name, mi.amount, mi.unit, f.name FROM meal_items mi LEFT JOIN foods f ON f.id=mi.food_id "
                         "WHERE mi.id=?", (item_id,)).fetchone()
@@ -2880,8 +2978,9 @@ def get_saved(user: CurrentUser):
         favs = c.execute(f"SELECT f.* FROM favorites v JOIN foods f ON f.id=v.food_id WHERE v.user_id=? AND {VISIBLE} "
                          "ORDER BY f.name COLLATE NOCASE, f.id", (uid, uid)).fetchall()
         recipes = c.execute("SELECT * FROM meals WHERE user_id=? AND deleted_at IS NULL ORDER BY name COLLATE NOCASE, id", (uid,)).fetchall()
-        mine = c.execute(f"SELECT f.*, {IN_USE} AS in_use FROM foods f WHERE f.created_by=? AND f.source IN ('custom','ai') AND {VISIBLE} "
-                         "ORDER BY f.name COLLATE NOCASE, f.id", (uid, uid)).fetchall()
+        mine = c.execute(f"SELECT f.*, {IN_USE} AS in_use FROM foods f WHERE ((f.created_by=? AND f.source IN ('custom','ai')) "
+                         f"OR f.source='pantry') AND {VISIBLE} ORDER BY f.name COLLATE NOCASE, f.id", (uid, uid)).fetchall()
+        mine = list(filter(owner_of(c, uid), mine))  # my custom and Claude foods, and my household's Pantry
         return {"favorites": [{"food": food_dict(r), "meals": tags.get(r["id"], [])} for r in favs],
                 "recipes": [meal_dict(c, r) for r in recipes],
                 "foods": [{**food_dict(r), "in_use": bool(r["in_use"])} for r in mine]}
@@ -2891,8 +2990,9 @@ def own_food(c, uid: int, food_id: int):
     row = c.execute(f"SELECT f.*, {IN_USE} AS in_use FROM foods f WHERE f.id=?", (food_id,)).fetchone()
     if not row:
         raise HTTPException(404, "Food not found")
-    if row["created_by"] != uid or row["source"] not in ("custom", "ai"):
-        raise HTTPException(403, "Only the person who created a custom food can change or delete it")
+    if not owns_food(c, uid, row):
+        raise HTTPException(403, "Only the person who created a custom food, or the household that owns a Pantry food, "
+                                 "can change or delete it")
     return row
 
 
@@ -2942,6 +3042,18 @@ def claude_fill_ready(uid: int) -> tuple:
     return ai.auto_ready(uid, "lookup")
 
 
+def lookup_origin(food: dict) -> dict:
+    """The food as lookup.refresh_kind and lookup.refresh should see it. A Pantry food added from Search Database keeps its
+    origin folded into source_id ("{household_id}:{off|fdc}:{original id}", see pantry.origin_key), which stays as stored
+    for dedup and restore; here it is split back into source off or fdc and the original id. Any other food is unchanged."""
+    if food.get("source") != "pantry":
+        return food
+    parts = str(food.get("source_id") or "").split(":", 2)
+    if len(parts) == 3 and parts[0].isdigit() and parts[1] in ("off", "fdc") and parts[2].strip():
+        return {**food, "source": parts[1], "source_id": parts[2].strip()}
+    return food
+
+
 def _names(keys) -> str:
     return ", ".join("calories" if k == "kcal" else MICRO_INFO[k][0].lower() for k in keys)
 
@@ -2951,6 +3063,7 @@ async def refresh_nutrients(food_id: int, user: CurrentUser, claude: bool = Fals
     """Look a saved food up again in its source and fill ONLY micronutrients that are null. Existing values,
     calories, macros and the name never change, so this is safe for foods already in logs or recipes.
     Foods from Open Food Facts or USDA are shared and any user may refresh them; custom and AI foods only by their creator.
+    A Pantry food added from Search Database is looked up in its origin (lookup_origin), by its household's members.
     claude=1 (Search Then Claude, chosen per run; the default when Full Claude Use is on): when the lookup switch is on and a key is usable,
     Claude estimates what the source left blank (one request, inside the monthly cap), marked in foods.ai_micros. Otherwise it is ignored.
     Without claude=1 Claude is never called (Search Only), even with Full Claude Use on."""
@@ -2958,11 +3071,12 @@ async def refresh_nutrients(food_id: int, user: CurrentUser, claude: bool = Fals
         row = c.execute("SELECT id, source FROM foods WHERE id=?", (food_id,)).fetchone()
         if not row:
             raise HTTPException(404, "Food not found")
-        if row["source"] in ("custom", "ai"):
+        if row["source"] in OWNED_SOURCES:  # custom and Claude by their creator, Pantry by its household, Whole Foods by nobody
             own_food(c, user["id"], food_id)
         food = need_food(c, food_id)
     source, key = claude_fill_ready(user["id"]) if claude else (None, "")
-    kind = lookup.refresh_kind(food)
+    origin = lookup_origin(food)
+    kind = lookup.refresh_kind(origin)
     if kind is None and source is None:
         raise bad("This food has no source ID or barcode, so there is nothing to look up")
     if all(food[k] is not None for k in MICROS) and not food["kcal_estimated"]:
@@ -2970,7 +3084,7 @@ async def refresh_nutrients(food_id: int, user: CurrentUser, claude: bool = Fals
         return {"food": food, "filled": [], "message": "This food already has every nutrient"}
     filled, note = [], ""
     if kind is not None:
-        res = await lookup.refresh(food)
+        res = await lookup.refresh(origin)
         if res.get("error") == "rate_limited":
             raise HTTPException(429, res["note"])
         if res.get("error"):
@@ -2982,8 +3096,8 @@ async def refresh_nutrients(food_id: int, user: CurrentUser, claude: bool = Fals
         if not found:
             note = res.get("note") or ""
         with db.conn() as c:
-            if found and found.get("portions") is not None and food["source"] in ("fdc", "off") and found.get("source") == food["source"]:
-                save_portions(c, food_id, food["source"], found["portions"])  # backfill household measures (clove, cup, can)
+            if found and found.get("portions") is not None and origin["source"] in ("fdc", "off") and found.get("source") == origin["source"]:
+                save_portions(c, food_id, origin["source"], found["portions"])  # backfill household measures (clove, cup, can)
             if found and ratio is not None and food["kcal_estimated"] and not found["kcal_estimated"]:  # a real energy value replaces an estimate
                 if c.execute("UPDATE foods SET kcal=?, kcal_estimated=0 WHERE id=? AND (kcal_estimated=1 OR kcal=0)",
                              (r2(found["kcal"] * ratio), food_id)).rowcount:
@@ -3048,7 +3162,7 @@ def delete_food(food_id: int, user: CurrentUser):
     token (POST /api/undo), which also puts back its favorite, meal tags and hidden state."""
     uid = user["id"]
     with db.conn() as c:
-        row = c.execute("SELECT id, source, created_by FROM foods WHERE id=?", (food_id,)).fetchone()
+        row = c.execute("SELECT * FROM foods WHERE id=?", (food_id,)).fetchone()
         if not row:
             raise HTTPException(404, "Food not found")
         before = food_lists(c, uid, food_id)
@@ -3056,7 +3170,7 @@ def delete_food(food_id: int, user: CurrentUser):
             c.execute(f"DELETE FROM {table} WHERE user_id=? AND food_id=?", (uid, food_id))
         c.execute("INSERT OR IGNORE INTO deleted_foods(user_id, food_id) VALUES(?,?)", (uid, food_id))
         everyone = False
-        if row["source"] in ("custom", "ai") and row["created_by"] == uid:
+        if owns_food(c, uid, row):  # my custom or Claude food, or my household's Pantry food
             others = c.execute("SELECT 1 FROM favorites WHERE food_id=? AND user_id<>? UNION ALL "
                                "SELECT 1 FROM entries WHERE food_id=? AND user_id<>? UNION ALL "
                                "SELECT 1 FROM meal_items mi JOIN meals m ON m.id=mi.meal_id WHERE mi.food_id=? AND m.user_id<>? LIMIT 1",

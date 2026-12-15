@@ -6,7 +6,8 @@ import pytest
 from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 
-from app import ai, core, db, deps, describe, lookup
+from app import ai, core, db, deps, describe, households, lookup, pantry
+from tests.test_recipe_ai import Catalog
 
 SECRET = "sk-ant-secret-key-123"
 
@@ -56,12 +57,14 @@ def env(tmp_path, monkeypatch):
     with db.conn() as c:
         db.init_shared(c)
         core.init(c)
+        pantry.init(c)  # v109 search scope reads households; no users yet, so nobody is in one
         ai.init(c)
         describe.init(c)
         c.execute("INSERT INTO users(id, username) VALUES (1, 'a'), (2, 'b')")
     st = {"requests": [], "searches": [], "reply": reply(EZEKIEL_FOODS),
-          "fdc": {"egg": [EGG], "white rice cooked": [RICE_RAW, RICE], "broccoli": [BROCCOLI], "white rice": [RICE_RAW]},
-          "off": {"Food for Life Ezekiel 4:9 sprouted whole grain bread": [EZEKIEL], "Trader Joe's vegan ravioli": [OTHER_RAVIOLI, RAVIOLI]}}
+          "fdc": Catalog({"egg": [EGG], "white rice cooked": [RICE_RAW, RICE], "broccoli": [BROCCOLI], "white rice": [RICE_RAW]}),
+          "off": Catalog({"Food for Life Ezekiel 4:9 sprouted whole grain bread": [EZEKIEL],
+                          "Trader Joe's vegan ravioli": [OTHER_RAVIOLI, RAVIOLI]})}
 
     def handler(req):
         st["requests"].append(json.loads(req.content))
@@ -128,8 +131,9 @@ def test_ezekiel_breakfast_matches_databases_and_estimates_the_rest(env):
     assert banana["food"]["source"] == "ai" and banana["food"]["serving_g"] == 118 and banana["nutrition"]["kcal"] == 105
     assert [i["id"] for i in d["items"]] == [1, 2, 3] and all(i["key"] for i in d["items"])
     assert d["input_tokens"] == 1400 and d["key_source"] == "global" and usage_count() == 1
-    with db.conn() as c:  # only the chosen remote foods were saved, the estimate was not
-        assert {r["name"] for r in c.execute("SELECT name FROM foods")} == {"Egg, whole, raw", "Ezekiel 4:9 Sprouted Whole Grain Bread"}
+    assert eggs["food"]["source"] == toast["food"]["source"] == "whole" and env["searches"] == []  # v109: Whole Foods, never live
+    with db.conn() as c:  # nothing new was saved: the matches were already Whole Foods, the estimate is not saved
+        assert c.execute("SELECT count(*) FROM foods WHERE source<>'whole'").fetchone()[0] == 0
 
 
 def test_request_shape_tags_recipes_and_strict_tool(env):
@@ -269,10 +273,10 @@ def test_branded_product_needs_its_brand(env):
                                brand="Trader Joe's", branded=True),
                           food("red bell pepper", 119, "g", 37, 1.2, 7.2, 0.4, 2.5, said="1 medium", search="red bell pepper")])
     rav, pepper = post(env, text="a Trader Joe's vegan ravioli and a red bell pepper").json()["items"]
-    assert rav["source"] == "database" and rav["food"]["brand"] == "Trader Joe's" and rav["food"]["source_id"] == "tj1"
+    assert rav["source"] == "database" and rav["food"]["brand"] == "Trader Joe's" and rav["food"]["source_id"] == "off:tj1"
     assert (rav["amount"], rav["unit"]) == (255, "g") and rav["nutrition"]["kcal"] == round(280 * 255 / 140, 2)
     assert pepper["source"] == "estimate"
-    assert ("off", "Trader Joe's vegan ravioli") in env["searches"]
+    assert env["searches"] == []  # found in Whole Foods, never Open Food Facts live (v109)
 
 
 def test_large_oat_milk_latte_estimate_keeps_its_volume(env):
@@ -482,3 +486,15 @@ def test_item_route_for_swap_and_add_foods(env):
     assert env["c"].post("/api/describe/item", json={}).status_code == 400
     assert env["c"].post("/api/describe/item", json={"food_id": 9999}).status_code == 404
     assert usage_count() == 1  # never Claude
+
+
+def test_item_route_calls_a_household_pantry_food_yours(env):
+    fid = env["c"].post("/api/foods", json={"name": "Ann's Granola", "serving_amount": 50, "serving_unit": "g", "kcal": 220,
+                                            "carbs": 30, "protein": 6, "fat": 9}).json()["id"]
+    with db.conn() as c:
+        pantry.init(c)  # v109 first boot: a and b share one household and the granola becomes its Pantry
+        c.execute("INSERT INTO users(id, username) VALUES (3, 'c')")
+        households.create(c, "Other", 3)
+    assert env["b"].post("/api/describe/item", json={"food_id": fid}).json()["source"] == "yours"
+    outsider = TestClient(env["b"].app, headers={"x-user": "3"})
+    assert outsider.post("/api/describe/item", json={"food_id": fid}).json()["source"] == "database"

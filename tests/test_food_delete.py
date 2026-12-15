@@ -1,4 +1,8 @@
 """Soft delete of foods, and the meal filter of the Recent list."""
+from fastapi.testclient import TestClient
+
+from app import db, households, pantry
+from tests.test_recipe_ai import whole_foods
 from tests.test_core import BREAD, PB, SALT, a, b, env, food, log, off_food, TODAY  # noqa: F401
 
 RICE = off_food(barcode="073472001011")
@@ -86,7 +90,7 @@ def test_undelete_when_a_recipe_picks_it_again(a):
 
 
 def test_remote_food_deleted_by_one_user_only_hides_for_that_user(a, b, env):
-    env["search_result"] = [RICE]
+    whole_foods([RICE])  # v109: a shared food search finds is a Whole Foods item (never USDA or OFF live)
     shared = a.get("/api/foods/search", params={"q": "rice"}).json()["results"][0]
     log(a, shared, unit="cup")
     log(b, shared, unit="cup")
@@ -155,3 +159,59 @@ def test_food_route_and_quick_items_carry_the_package_serving(a):
     item = a.get("/api/quick/favorites").json()["items"][0]
     assert (item["amount"], item["unit"]) == (2, "serving")
     assert a.get(f"/api/foods/{sv['id']}").json()["last"] == {"amount": 2, "unit": "serving"}
+
+
+# ---------- v109: Pantry and Whole Foods ownership ----------
+
+APPLE = "INSERT INTO foods(source, name, serving_amount, serving_unit, kcal, carbs, protein, fat) VALUES ('whole','Apple',100,'g',52,14,0.3,0.2)"
+
+
+def migrate(env, outsider=3):
+    """The v109 first boot (a and b land in one household, the foods they made become its Pantry), then an outsider in a
+    household of their own. Returns the outsider's client."""
+    with db.conn() as c:
+        pantry.init(c)
+        c.execute("INSERT INTO users(id, username) VALUES (?, 'c')", (outsider,))
+        households.create(c, "Other", outsider)
+    return TestClient(env["a"].app, headers={"x-user": str(outsider)})
+
+
+def test_reclassified_pantry_food_stays_owned_by_its_household(a, b, env):
+    f = food(a)  # a custom food a made before the upgrade
+    c = migrate(env)
+    with db.conn() as conn:
+        assert conn.execute("SELECT source FROM foods WHERE id=?", (f["id"],)).fetchone()[0] == "pantry"
+    assert a.patch(f"/api/foods/{f['id']}", json={"name": "Ann's Bread"}).status_code == 200
+    assert b.patch(f"/api/foods/{f['id']}", json={"brand": "Home"}).status_code == 200  # another member of the household
+    assert c.patch(f"/api/foods/{f['id']}", json={"name": "Mine"}).status_code == 403
+    assert f["id"] in [x["id"] for x in b.get("/api/saved").json()["foods"]]
+    assert f["id"] not in [x["id"] for x in c.get("/api/saved").json()["foods"]]
+    r = c.delete(f"/api/foods/{f['id']}")
+    assert r.status_code == 200 and r.json()["everyone"] is False  # an outsider only hides it for themselves
+    assert a.get(f"/api/foods/{f['id']}").json()["name"] == "Ann's Bread"
+    r = b.delete(f"/api/foods/{f['id']}")
+    assert r.status_code == 200 and r.json()["everyone"] is True
+    with db.conn() as conn:
+        assert conn.execute("SELECT deleted FROM foods WHERE id=?", (f["id"],)).fetchone()[0] == 1
+
+
+def test_custom_food_made_after_the_upgrade_keeps_the_creator_rule(a, b, env):
+    migrate(env)
+    f = food(a)
+    assert b.patch(f"/api/foods/{f['id']}", json={"name": "Bob's"}).status_code == 403
+    assert b.delete(f"/api/foods/{f['id']}").json()["everyone"] is False
+    assert a.patch(f"/api/foods/{f['id']}", json={"name": "Ann's"}).status_code == 200
+    assert a.delete(f"/api/foods/{f['id']}").json()["everyone"] is True
+
+
+def test_whole_foods_item_cannot_be_changed_or_deleted_by_a_user(a, env):
+    migrate(env)
+    with db.conn() as c:
+        fid = c.execute(APPLE).lastrowid
+    assert a.patch(f"/api/foods/{fid}", json={"name": "Pear"}).status_code == 403
+    assert a.post(f"/api/foods/{fid}/refresh-nutrients").status_code == 403
+    r = a.delete(f"/api/foods/{fid}")
+    assert r.status_code == 200 and r.json()["everyone"] is False  # hidden for me, never for everyone
+    with db.conn() as c:
+        assert tuple(c.execute("SELECT name, deleted FROM foods WHERE id=?", (fid,)).fetchone()) == ("Apple", 0)
+    assert fid not in [x["id"] for x in a.get("/api/saved").json()["foods"]]

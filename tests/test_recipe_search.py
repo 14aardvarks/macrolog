@@ -1,7 +1,7 @@
 """Match With Search: the best name match for ticked ingredients without Claude (no key, no credit, no request)."""
 import pytest
 
-from app import db, recipe_ai
+from app import core, db, households, lookup, recipe_ai
 from tests.test_recipe_ai import EGG_OFF, FLOUR, env, saved_recipe, usage_count  # noqa: F401
 
 BUTTER_FDC = {"source": "fdc", "source_id": "b1", "name": "Butter, salted", "serving_amount": 1, "serving_unit": "tbsp", "serving_g": 14,
@@ -74,13 +74,13 @@ def test_pick_best_ties_go_to_my_foods_then_the_shorter_name_then_the_earlier_on
 
 def test_butter_does_not_pick_peanut_butter(env):
     own(env, PB_OWN)  # a favorite
-    env["fdc"]["butter"] = [PB_FDC, BUTTER_FDC]
-    env["off"]["butter"] = [BUTTER_OFF]
+    env["fdc"]["butter"] = [PB_FDC, BUTTER_FDC]  # Whole Foods (v109)
     m = saved_recipe(env, [{"amount": 2, "unit": "tbsp", "name": "butter"}])
     p = search(env, m).json()["proposals"][0]
-    assert p["kind"] == "candidate" and p["food"]["name"] == "Butter, salted" and p["food"]["source"] == "fdc"  # USDA first on a tie
+    assert p["kind"] == "candidate" and p["food"]["name"] == "Butter, salted" and p["food"]["source"] == "whole"
     assert p["food"]["id"] and p["method"] == "search" and (p["amount"], p["unit"], p["check"]) == (2, "tbsp", False)
-    assert p["preview"]["kcal"] == 200 and p["grams"] == 28 and p["note"] == "Same name in USDA"
+    assert p["preview"]["kcal"] == 200 and p["grams"] == 28 and p["note"] == "Same name in Whole Foods"
+    assert env["searches"] == []
     no_claude(env)
 
 
@@ -121,37 +121,35 @@ def test_no_candidate_stays_unmatched_with_a_note(env):
     assert p[0]["food"] is None and p[0]["note"] == "No match found." and p[0]["preview"] is None and p[0]["amount"] is None
     assert env["c"].get(f"/api/meals/{m['id']}").json()["matched"] == 0
     with db.conn() as c:
-        assert c.execute("SELECT COUNT(*) FROM foods").fetchone()[0] == 0  # nothing saved for a row without a match
+        assert c.execute("SELECT COUNT(*) FROM foods WHERE source<>'whole'").fetchone()[0] == 0  # nothing saved for a row without a match
+    assert env["searches"] == []  # v109: a miss stays a miss, never USDA or Open Food Facts live
     no_claude(env)
 
 
 def test_a_candidate_that_shares_no_word_is_not_picked(env):
-    env["fdc"]["flour"] = [{**FLOUR, "name": "Cornstarch"}]
-    m = saved_recipe(env, [{"amount": 1, "unit": "cup", "name": "flour"}])
+    env["fdc"]["starch"] = [{**FLOUR, "name": "Cornstarch", "source_id": "c1"}]  # found by the text, shares no whole word
+    m = saved_recipe(env, [{"amount": 1, "unit": "cup", "name": "starch"}])
     assert search(env, m).json()["proposals"][0]["kind"] == "none"
 
 
 def test_source_filter(env):
+    """v109: off or fdc keeps foods of that source already saved here; nothing is searched live either way."""
     own(env, {**BUTTER_OWN, "name": "Butter"})
-    env["fdc"]["butter"] = [BUTTER_FDC]
-    env["off"]["butter"] = [BUTTER_OFF]
+    with db.conn() as c:
+        core.save_food(c, core.normalize_food(BUTTER_FDC))
+        core.save_food(c, core.normalize_food({**BUTTER_OFF, "name": "Salted Butter", "source_id": "b3"}))
     m = saved_recipe(env, [{"amount": 1, "unit": "tbsp", "name": "salted butter"}])
-    env["fdc"]["salted butter"] = [BUTTER_FDC]
-    env["off"]["salted butter"] = [{**BUTTER_OFF, "name": "Salted Butter", "source_id": "b3"}]
     p = search(env, m, source="off").json()["proposals"][0]
     assert p["food"]["source"] == "off" and p["food"]["name"] == "Salted Butter"
-    assert [s[0] for s in env["searches"]] == ["off"]  # USDA is not asked
-    env["searches"].clear()
     p = search(env, m, source="fdc").json()["proposals"][0]
-    assert p["food"]["source"] == "fdc" and [s[0] for s in env["searches"]] == ["fdc"]
-    env["searches"].clear()
-    p = search(env, m, source="all").json()["proposals"][0]
-    assert {s[0] for s in env["searches"]} == {"fdc", "off"} and p["food"]["name"] in ("Butter, salted", "Salted Butter")
-    # my own custom Butter is not an off or fdc food, so a source filter leaves it out
+    assert p["food"]["source"] == "fdc" and p["food"]["name"] == "Butter, salted"
+    p = search(env, m, source="all").json()["proposals"][0]  # all: my foods, Pantry and Whole Foods, so not the saved off or fdc ones
+    assert p["food"]["source"] == "custom" and p["food"]["name"] == "Butter"
     m2 = saved_recipe(env, [{"amount": 1, "unit": "tbsp", "name": "butter"}])
     assert search(env, m2, source="fdc").json()["proposals"][0]["food"]["source"] == "fdc"
     assert search(env, m2).json()["proposals"][0]["food"]["source"] == "custom"
     assert search(env, m2, source="nope").status_code == 400
+    assert env["searches"] == []
     no_claude(env)
 
 
@@ -182,11 +180,17 @@ def test_works_without_claude_and_never_calls_it(env, monkeypatch):
     no_claude(env)
 
 
-def test_same_ingredient_is_looked_up_once(env):
+def test_same_ingredient_is_looked_up_once(env, monkeypatch):
     env["fdc"]["flour"] = [FLOUR]
+    real, asked = recipe_ai.local_candidates, []
+
+    def counted(query, *a, **kw):
+        asked.append(query)
+        return real(query, *a, **kw)
+    monkeypatch.setattr(recipe_ai, "local_candidates", counted)
     m = saved_recipe(env, [{"amount": 1, "unit": "cup", "name": "flour"}, {"amount": 2, "unit": "cup", "name": "flour"}])
     p = search(env, m).json()["proposals"]
-    assert p[0]["food"]["id"] == p[1]["food"]["id"] and [s for s in env["searches"] if s[0] == "fdc"] == [("fdc", "flour", 5)]
+    assert p[0]["food"]["id"] == p[1]["food"]["id"] and asked == ["flour"] and env["searches"] == []
 
 
 @pytest.mark.parametrize("body", [None, {}, {"item_ids": []}, {"item_ids": "1"}, {"item_ids": [1], "x": 1}, {"item_ids": ["a"]},
@@ -218,25 +222,26 @@ def test_search_proposals_use_the_row_text_when_there_is_no_name(env):
     assert search(env, m).json()["proposals"][0]["food"]["name"] == "Wheat flour"
 
 
-def test_usda_rate_limit_stops_usda_and_marks_skipped_rows(env, monkeypatch):
-    from app import lookup
+def test_live_search_is_never_asked_so_nothing_is_rate_limited(env, monkeypatch):
+    """v109 search cutover: Match With Search stops at the Pantry and Whole Foods; USDA and Open Food Facts are not asked, even
+    for rows with no local match, so the USDA rate limit can no longer skip a row."""
     calls = []
 
-    async def limited(q, limit=8, state=None):
+    async def live(q, limit=8, state=None):
         calls.append(q)
         if state is not None:
             state["limited"] = True
         return []
 
-    monkeypatch.setattr(lookup, "search", limited)
-    env["off"]["egg"] = [EGG_OFF]
+    monkeypatch.setattr(lookup, "search", live)
+    monkeypatch.setattr(lookup, "search_off", live)
     rows = [{"amount": 1, "unit": "cup", "name": "flour"}, {"amount": 2, "name": "egg"}] + [{"name": f"thing {i}"} for i in range(10)]
     m = saved_recipe(env, rows)
     r = search(env, m).json()
-    assert r["rate_limited"] is True
-    assert len(calls) <= recipe_ai.SEARCH_CONCURRENCY  # after the 429 the rows still waiting never ask USDA
+    assert calls == [] and r["rate_limited"] is False
     p = r["proposals"]
-    assert all(x["skipped"] for x in p) and p[0]["note"] == "Not searched." and p[1]["food"]["name"]  # Open Food Facts still answers
+    assert not any("skipped" in x for x in p) and p[0]["food"]["name"] == "Wheat flour" and p[1]["food"]["name"] == "Egg"
+    assert all(x["kind"] == "none" and x["note"] == "No match found." for x in p[2:])
     no_claude(env)
 
 
@@ -248,13 +253,27 @@ def test_no_rate_limit_means_no_skipped_rows(env):
 
 
 def test_claude_candidates_list_my_own_foods_first(env):
-    """Issue #58: the candidates Claude picks from start with foods I made, then foods I logged, before anyone else's."""
+    """Issue #58, v109: the candidates Claude picks from start with my own: my household's Pantry (whoever in it added the item)
+    and the foods I made. Whole Foods is nobody's and comes after; another household's Pantry and someone else's custom food never
+    appear."""
     with db.conn() as c:
-        cur = c.execute("INSERT INTO foods(source, name, serving_amount, serving_unit, kcal, carbs, protein, fat, created_by) "
-                        "VALUES('custom', 'Butter', 1, 'tbsp', 100, 0, 0, 11, 2)")
-        theirs = cur.lastrowid
-        mine = c.execute("INSERT INTO foods(source, name, serving_amount, serving_unit, kcal, carbs, protein, fat, created_by) "
-                         "VALUES('custom', 'Butter, my cultured', 1, 'tbsp', 100, 0, 0, 11, 1)").lastrowid
-    ids = [f["id"] for f in recipe_ai.local_candidates("butter", 5, "all", 1)]
-    assert ids[:2] == [mine, theirs]
-    assert [f["id"] for f in recipe_ai.local_candidates("butter", 5, "all")][:2] == [theirs, mine]  # no user: shortest name first
+        c.execute("INSERT INTO users(id, username) VALUES (3, 'c')")
+        home = households.create(c, "Home", 1)
+        households.move(c, 2, home)
+        away = households.create(c, "Away", 3)
+
+        def add(source, name, by, hid=None):
+            return c.execute("INSERT INTO foods(source, name, serving_amount, serving_unit, kcal, carbs, protein, fat, created_by, "
+                             "household_id) VALUES(?, ?, 1, 'tbsp', 100, 0, 0, 11, ?, ?)", (source, name, by, hid)).lastrowid
+        housemate = add("pantry", "Butter", 2, home)
+        mine = add("custom", "Butter, my cultured", 1)
+        whole = add("whole", "Butter, salted", None)
+        add("pantry", "Butter, theirs", 3, away)
+        add("custom", "Butter, c made", 3)
+        add("off", "Butter", None)
+    ids = [f["id"] for f in recipe_ai.local_candidates("butter", 10, "all", 1)]
+    assert ids == [housemate, mine, whole]
+    assert [f["id"] for f in recipe_ai.local_candidates("butter", 10, "all", 2)] == [housemate, whole]  # 1's custom is 1's alone
+    assert [f["id"] for f in recipe_ai.local_candidates("butter", 10, "all")] == [whole]  # no user: Whole Foods only
+    own_ids = {f["id"] for f in recipe_ai.own_foods(2)}
+    assert housemate in own_ids and whole not in own_ids and mine not in own_ids

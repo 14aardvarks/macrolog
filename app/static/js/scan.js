@@ -88,7 +88,8 @@ function getDetector() {
 }
 
 // Typed digits form, also used on the Add screen.
-export function barcodeForm(onCode) {
+// clearAfter: empty the box after each code (Quick Scan takes one code after another).
+export function barcodeForm(onCode, clearAfter) {
   const input = h('input', { type: 'text', inputmode: 'numeric', autocomplete: 'off', placeholder: 'Digits under the barcode', 'aria-label': 'Barcode digits' });
   const err = h('div', { 'aria-live': 'polite' });
   const form = h('form', { class: 'row', onsubmit: (e) => {
@@ -96,17 +97,37 @@ export function barcodeForm(onCode) {
     const code = digitsOnly(input.value);
     if (code.length < 8) { show(err, message('Enter at least 8 digits.', 'error')); return; }
     show(err, null);
+    if (clearAfter) input.value = '';
     onCode(code);
   } }, input, h('button', { class: 'btn', type: 'submit' }, 'Look Up'));
   return h('div', null, form, err);
 }
 
+// Quick Scan (v110): the camera keeps reading after a code, so the same barcode still in view must not count again and again.
+// A code counts when it differs from the last one, or when the last one has been out of view for gapMs (a second can of the same
+// thing). Every sighting of the last code moves its time on, so holding one can in front of the camera adds it once.
+export const REPEAT_GAP_MS = 1500;
+export function repeatGate(gapMs = REPEAT_GAP_MS) {
+  let last = null;
+  let seen = -Infinity;
+  return (code, now) => {
+    const fresh = code !== last || now - seen > gapMs;
+    last = code;
+    seen = now;
+    return fresh;
+  };
+}
+
 // Scan screen. ctx.lookup(code) handles a found code. Returns a cleanup function that stops the camera.
 // Leaving the screen (Back, a nav tab, any other navigation) runs the cleanup, which stops every track.
+// opts: autostart; continuous (Quick Scan: the camera keeps reading, each new code goes to ctx.lookup with no stop); title;
+// extra (a node shown under the camera, the list a Quick Scan collects).
 export function renderScan(root, ctx, opts = {}) {
   let stream = null;
   let timer = null;
   let closed = false;
+  const continuous = !!opts.continuous;
+  const gate = repeatGate();
   const status = h('div', { 'aria-live': 'polite' });
   const video = h('video', { class: 'video', playsinline: '', muted: '', 'aria-label': 'Camera view' });
   video.muted = true;
@@ -130,10 +151,10 @@ export function renderScan(root, ctx, opts = {}) {
 
   root.appendChild(h('section', { class: 'screen' },
     h('div', { class: 'bar' }, h('button', { class: 'btn ghost', type: 'button', onclick: ctx.back }, 'Back')),
-    h('h1', null, 'Scan Barcode'),
-    camBox, status, below,
+    h('h1', null, opts.title || 'Scan Barcode'),
+    camBox, status, below, opts.extra || null,
     h('h2', null, 'Type the Digits'),
-    barcodeForm(found), labelLink));
+    barcodeForm((c) => found(c, true), continuous), labelLink));
 
   function stop() {
     clearTimeout(timer);
@@ -146,7 +167,11 @@ export function renderScan(root, ctx, opts = {}) {
   }
   // Cleanup for navigation. After this a late camera grant is released at once.
   function dispose() { closed = true; stop(); }
-  function found(code) { stop(); ctx.lookup(code); }
+  // typed: from the digits box or a photo, which always counts (a person did it on purpose).
+  function found(code, typed) {
+    if (!continuous) { stop(); ctx.lookup(code); return; }
+    if (gate(code, Date.now()) || typed) ctx.lookup(code);
+  }
 
   async function start() {
     const md = navigator.mediaDevices;
@@ -210,7 +235,8 @@ export function renderScan(root, ctx, opts = {}) {
       if (!root.isConnected) { dispose(); return; }
       let code = null;
       try { if (video.readyState >= 2) code = await detect(video); } catch (e) { code = null; }
-      if (code && stream) found(code); else if (stream) loop(detect);
+      if (code && stream) found(code);
+      if (stream && (!code || continuous)) loop(detect);
     }, 250);
   }
 
@@ -221,7 +247,7 @@ export function renderScan(root, ctx, opts = {}) {
     try {
       const detect = await getDetector();
       const code = await detect(await loadImage(file));
-      if (code) found(code);
+      if (code) found(code, true);
       else show(status, message('No barcode found in that photo. Try again closer, or type the digits below.', 'error'));
     } catch (e) {
       show(status, message(e.message + '. You can still type the digits.', 'error'));

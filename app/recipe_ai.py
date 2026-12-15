@@ -18,13 +18,14 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import json
 import re
 import unicodedata
 from typing import Annotated, Any, Optional
 
 from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, UploadFile
 
-from . import ai, core, db, deps, ingredients, lookup, units
+from . import ai, core, db, deps, households, ingredients, lookup, pantry, units
 
 router = APIRouter(prefix="/api/recipes", dependencies=[Depends(deps.current_user)])
 CurrentUser = Annotated[dict, Depends(deps.current_user)]
@@ -597,17 +598,22 @@ def previous_for(prev: dict, it) -> Optional[dict]:
 
 
 def local_candidates(query: str, per: int = CANDIDATES_PER_SOURCE, source: str = "all", user_id: Optional[int] = None) -> list[dict]:
-    """Foods on this server for one ingredient, shortest name first. With user_id the user's own foods come first (issue #58):
-    foods they made, then foods they logged."""
+    """Foods on this server for one ingredient, within core.search_scope (v109: my household's Pantry, Whole Foods and the
+    custom and Claude foods I made; source off or fdc: saved foods of that source). Without user_id only Whole Foods (and,
+    for off or fdc, that source). With user_id my own come first (issue #58): my household's Pantry and the foods I made
+    (core.YOURS), then foods I logged."""
     if not query.split():
         return []
     where, params = core.like_filter(query)
-    if source != "all":
-        where, params = f"{where} AND f.source=?", [*params, source]
-    rank = "CASE WHEN f.created_by=? THEN 0 WHEN f.id IN (SELECT food_id FROM last_used WHERE user_id=?) THEN 1 ELSE 2 END" if user_id is not None else "0"
     with db.conn() as c:
-        rows = c.execute(f"SELECT f.*, {rank} AS own_rank FROM foods f WHERE {where} ORDER BY own_rank, length(f.name), f.name LIMIT ?",
-                         [*([user_id, user_id] if user_id is not None else []), *params, per * 10]).fetchall()
+        scope, args, hid = core.search_scope(c, user_id, source)
+        if user_id is not None:
+            rank = f"CASE WHEN {core.YOURS} THEN 0 WHEN f.id IN (SELECT food_id FROM last_used WHERE user_id=?) THEN 1 ELSE 2 END"
+            rank_args = [hid, user_id, user_id]
+        else:
+            rank, rank_args = "0", []
+        rows = c.execute(f"SELECT f.*, {rank} AS own_rank FROM foods f WHERE {where} AND {scope} ORDER BY own_rank, length(f.name), f.name LIMIT ?",
+                         [*rank_args, *params, *args, per * 10]).fetchall()
     # Audit 2, match B6: ranked by whole words, so Claude never gets three butters for "salt"
     rows = [r for r in rows if name_score(query, r["name"]) is not None]
     rows.sort(key=lambda r: (r["own_rank"], tuple(-x for x in name_score(query, r["name"])), len(r["name"]), r["name"]))
@@ -616,31 +622,11 @@ def local_candidates(query: str, per: int = CANDIDATES_PER_SOURCE, source: str =
 
 async def find_candidates(query: str, gate: asyncio.Semaphore, per: int = CANDIDATES_PER_SOURCE, source: str = "all",
                           limit: int = MAX_CANDIDATES, usda: Optional[dict] = None, user_id: Optional[int] = None) -> list[dict]:
-    """Up to `limit` foods for one ingredient: local first, then USDA and Open Food Facts (source off or fdc keeps only that
-    one). Remote ones are normalized but not saved (only an accepted one is). Search trouble just means fewer candidates.
-    usda is the shared rate limit state of one run: after a USDA 429 ("limited") later lookups skip USDA, and a row that
-    skipped it is listed in "skipped" (both keys must be present)."""
+    """Up to `limit` foods for one ingredient, local only (local_candidates). v109 search cutover: no USDA or Open Food Facts
+    fallback here any more (recipe import, Match, Match With Search and Describe all come through this); a miss is an empty
+    list. Live search is the Pantry screen's Search Database (lookup.search, lookup.search_off). gate and usda are kept for
+    callers: nothing is rate limited now, so usda["limited"] stays False and usda["skipped"] stays empty."""
     found = local_candidates(query, per, source, user_id)
-    if query.split():
-        mine: dict = {}
-        async with gate:
-            use_fdc = source in ("all", "fdc")
-            if usda is not None and use_fdc and usda["limited"]:  # checked inside the gate, so rows that waited see an earlier 429
-                use_fdc = False
-                usda["skipped"].add(query)
-            results = await asyncio.gather((lookup.search(query, limit=per) if usda is None else lookup.search(query, limit=per, state=mine))
-                                           if use_fdc else _none(),
-                                           lookup.search_off(query, limit=per) if source in ("all", "off") else _none(),
-                                           return_exceptions=True)
-        if mine.get("limited"):  # this lookup was refused: later rows skip USDA, this one was not searched there
-            usda["limited"] = True
-            usda["skipped"].add(query)
-        for group in results:
-            for raw in group if isinstance(group, list) else []:
-                try:
-                    found.append(core.normalize_food(raw))
-                except HTTPException:
-                    continue
     out, seen = [], set()
     for f in found:
         key = (f["source"], f.get("source_id")) if f.get("source_id") else ("id", f.get("id"), f["name"].lower())
@@ -648,10 +634,6 @@ async def find_candidates(query: str, gate: asyncio.Semaphore, per: int = CANDID
             seen.add(key)
             out.append(f)
     return out[:limit]
-
-
-async def _none() -> list:
-    return []
 
 
 def candidate_line(n: int, f: dict) -> str:
@@ -951,8 +933,8 @@ async def match(meal_id: int, user: CurrentUser, body: Any = Body(None)):
 
 
 # ---------- Match With Search: the same candidates, no Claude ----------
-# Each ticked row gets the best name match among the user's own foods (favorites, past foods, foods they made), the foods
-# already saved on this server, USDA and Open Food Facts. Ranking is plain token overlap, so it needs no key and costs nothing.
+# Each ticked row gets the best name match among the user's own foods (favorites, past foods, foods they made, their household's
+# Pantry), then Pantry and Whole Foods (find_candidates, v109: no USDA or Open Food Facts live). Ranking is plain token overlap, so it needs no key and costs nothing.
 
 _words = ingredients.words  # lowercase word set with light singulars, articles dropped (see ingredients.py)
 
@@ -1019,7 +1001,7 @@ def pick_best(query: str, found: list[tuple[dict, bool]]):
     """The best food for an ingredient from [(food, is_own)] in source order, or None. Order of preference: closer name match
     first (same words, then all of them, then half), then the user's own foods, then the plainer state (no cooked, canned or drink
     the line does not say), then the higher overlap score, then the shorter name (before any comma), then the earlier one (the
-    user's lists, foods on this server, USDA, Open Food Facts). Returns (food, own, class, agree): agree is False when another food
+    user's lists, then your Pantry and Whole Foods). Returns (food, own, class, agree): agree is False when another food
     with an equally close name has very different calories per gram (more than 1.5 times), so the pick is not safe to accept alone
     (audit 2, match P2b: two products both named Coconut Milk, a drink and the canned one)."""
     best, best_key = None, None
@@ -1048,14 +1030,16 @@ def pick_best(query: str, found: list[tuple[dict, bool]]):
 
 
 def own_foods(user_id: int, source: str = "all") -> list[dict]:
-    """My favorites, my past foods (not hidden) and the foods I made, once each."""
-    sql = ("SELECT f.* FROM foods f WHERE (f.id IN (SELECT food_id FROM favorites WHERE user_id=?)"
-           " OR (f.id IN (SELECT food_id FROM last_used WHERE user_id=?) AND f.id NOT IN (SELECT food_id FROM hidden_foods WHERE user_id=?))"
-           " OR f.created_by=?)")
-    params: list = [user_id] * 4
-    if source != "all":
-        sql, params = sql + " AND f.source=?", [*params, source]
+    """My favorites, my past foods (not hidden), the foods I made and my household's Pantry (v109: whoever in it added the
+    item), once each. Another household's Pantry item never appears, even one I logged before I moved."""
     with db.conn() as c:
+        hid = households.household_id(c, user_id)
+        sql = ("SELECT f.* FROM foods f WHERE (f.id IN (SELECT food_id FROM favorites WHERE user_id=?)"
+               " OR (f.id IN (SELECT food_id FROM last_used WHERE user_id=?) AND f.id NOT IN (SELECT food_id FROM hidden_foods WHERE user_id=?))"
+               f" OR {core.YOURS}) AND (f.source<>'pantry' OR f.household_id=?)")
+        params: list = [user_id, user_id, user_id, hid, user_id, hid]
+        if source != "all":
+            sql, params = sql + " AND f.source=?", [*params, source]
         return [core.food_dict(r) for r in c.execute(sql + " ORDER BY f.name", params)]
 
 
@@ -1081,7 +1065,8 @@ async def search_proposal(it, food: Optional[dict], own: bool = False, cls: int 
     if user_id is not None:
         food = await with_portions(food, user_id, usda)
     amount, unit, warn, check, reason = fit_amount(food, [line_pref(food, it)], it["src_name"])
-    where = "your foods" if own else {"fdc": "USDA", "off": "Open Food Facts"}.get(food["source"], "foods on this server")
+    names = {"fdc": "USDA", "off": "Open Food Facts", "pantry": "your Pantry", "whole": "Whole Foods"}
+    where = "your foods" if own else names.get(food["source"], "foods on this server")
     out.update(kind="candidate", food=food, amount=amount, unit=unit, check=check, grams=None if check else units.grams(food, amount, unit),
                check_reason=reason,
                preview=core.macros(food, amount, unit),
@@ -1110,8 +1095,8 @@ async def search_proposal(it, food: Optional[dict], own: bool = False, cls: int 
 async def match_search(meal_id: int, user: CurrentUser, body: Any = Body(None)):
     """{"item_ids": [...] (1..40 ingredients of my recipe), "source"?: all|off|fdc} -> {"proposals": [...], "method": "search",
     "rate_limited": bool}. Never calls Claude and works without a key. Nothing is applied until the client accepts a proposal.
-    USDA answers 429 for everyone sharing the key: the run then stops asking USDA, rows it could not ask carry "skipped": true
-    and rate_limited is true when any row was skipped (rows still get the best match from your foods and Open Food Facts)."""
+    v109: matches come from my own foods, my household's Pantry and Whole Foods only, never USDA or Open Food Facts live, so
+    rate_limited is always false now (kept for clients); a row with no local match gets kind none."""
     if (not isinstance(body, dict) or not set(body) <= {"item_ids", "source"} or "item_ids" not in body
             or not isinstance(body["item_ids"], list)):
         raise HTTPException(400, "Send {\"item_ids\": [...]} (source optional)")
@@ -1139,7 +1124,7 @@ async def match_search(meal_id: int, user: CurrentUser, body: Any = Body(None)):
     async def best(query):
         pick = pick_best(query, mine)
         if pick is None or pick[2] < 2:  # an exact name among my own foods needs no network
-            more = await find_candidates(query, gate, SEARCH_PER_SOURCE, source, limit=4 * SEARCH_PER_SOURCE, usda=usda)
+            more = await find_candidates(query, gate, SEARCH_PER_SOURCE, source, limit=4 * SEARCH_PER_SOURCE, usda=usda, user_id=user["id"])
             pick = pick_best(query, [*mine, *((f, False) for f in more)])
         return pick
 
@@ -1158,3 +1143,361 @@ async def match_search(meal_id: int, user: CurrentUser, body: Any = Body(None)):
             out.append(await search_proposal(it, *((await tasks[item_query(it)]) or (None,)), skipped=item_query(it) in usda["skipped"],
                                              user_id=user["id"], usda=usda))
     return {"proposals": out, "method": "search", "rate_limited": bool(usda["skipped"])}
+
+
+# ---------- Building a recipe in steps (v110) ----------
+# A recipe is created empty (POST /api/meals/new) and filled in one or more passes: POST /{id}/lines adds typed or read lines
+# (the import drafts, as POST /api/meals/import takes them) and scanned barcodes in one batch. Seasonings are skipped as they
+# are added. POST /{id}/review/match then runs the same matching as Match (match-search, and Claude with method claude) once
+# over the batch and stores each suggestion on its row. The review goes one line at a time: GET /{id}/review/next gives the
+# next line that needs a decision, POST /{id}/review/{item_id} accepts the suggestion, picks another food, skips or leaves it.
+
+# Spice and dried herb words (ingredients.words forms: lowercase, light singulars). Adapted from openPantry's is_seasoning.
+SEASONINGS = frozenset({"salt", "pepper", "peppercorn", "paprika", "cumin", "oregano", "thyme", "rosemary", "sage", "cinnamon", "nutmeg",
+                        "turmeric", "cayenne", "coriander", "cardamom", "clove", "allspice", "seasoning", "spice", "masala", "garam",
+                        "fennel", "saffron", "bay", "dill", "marjoram", "tarragon", "sumac", "zaatar", "atar", "msg", "herb", "mace",
+                        "anise", "fenugreek", "caraway", "asafoetida"})
+POWDER_SPICES = frozenset({"garlic", "onion", "chili", "chile", "chilli", "curry", "mustard", "ginger", "chipotle", "cayenne", "ancho"})
+SEED_SPICES = frozenset({"celery", "mustard", "caraway", "fennel", "coriander", "cumin", "nigella", "anise"})
+FLAKE_SPICES = frozenset({"chili", "chile", "chilli", "pepper"})
+# Words that make "pepper" a vegetable (bell pepper, 1 red pepper), unless a spice form says otherwise (crushed red pepper).
+PEPPER_VEG = frozenset({"bell", "sweet", "pepperoncini", "jalapeno", "roasted", "stuffed", "red", "green", "yellow", "orange", "poblano",
+                        "serrano", "banana", "habanero", "anaheim", "shishito", "cherry", "hot", "chili", "chile"})
+SPICE_FORMS = frozenset({"flake", "crushed", "ground", "powder", "dried", "black", "white", "cracked", "seasoning", "peppercorn"})
+WHOLE_SPICES = frozenset({"bay", "leaf", "leave", "cinnamon", "anise", "star", "cardamom", "clove", "peppercorn", "pod", "allspice"})
+SEASONING_MAX_ML = 30.0  # 2 tbsp
+SEASONING_MAX_G = 15.0
+SEASONING_MAX_PIECES = 6  # bay leaves, cinnamon sticks, whole cloves, sprigs
+
+
+def seasoning_name(name: Optional[str]) -> bool:
+    """True when the ingredient name is a spice, a dried herb or a seasoning blend (salt, black pepper, garlic powder, cumin seeds,
+    red pepper flakes, Italian seasoning). Garlic cloves and bell, red or jalapeno peppers are not."""
+    w = ingredients.words(name)
+    hits = w & SEASONINGS
+    if "garlic" in w:
+        hits = hits - {"clove"}  # 3 cloves garlic
+    if hits == {"pepper"} and w & PEPPER_VEG and not w & SPICE_FORMS:
+        hits = frozenset()
+    return bool(hits) or ("powder" in w and bool(w & POWDER_SPICES)) or ("seed" in w and bool(w & SEED_SPICES)) \
+        or ("flake" in w and bool(w & FLAKE_SPICES))
+
+
+def seasoning_amount(amount, unit, name: Optional[str] = None) -> bool:
+    """A seasoning sized amount: none (to taste), at most 2 tbsp or 15 g, a pinch or dash, or a few sprigs or whole spices."""
+    if amount is None or amount <= 0:
+        return True
+    u = units.known_unit(unit) or (unit or units.COUNT)
+    if u in units.VOLUME:
+        return amount * units.VOLUME[u] <= SEASONING_MAX_ML + 1e-6
+    if u in units.MASS:
+        return amount * units.MASS[u] <= SEASONING_MAX_G + 1e-6
+    if u in ("pinch", "dash"):
+        return True
+    if u == "sprig":
+        return amount <= SEASONING_MAX_PIECES
+    if u in (units.COUNT, "piece", "stick", "pod", "leaf", "whole") and ingredients.words(name) & WHOLE_SPICES:
+        return amount <= SEASONING_MAX_PIECES
+    return False
+
+
+def is_seasoning(name: Optional[str], amount=None, unit=None) -> bool:
+    """Spices and dried herbs add almost nothing to the numbers, so a line that is one, in a seasoning sized amount, starts out
+    skipped (v110, after openPantry's is_seasoning). A large amount of a spice word (2 cups dill pickles, 1 lb sage sausage) is food."""
+    return seasoning_name(name) and seasoning_amount(amount, unit, name)
+
+
+SCAN_KEYS = {"barcode", "food_id", "amount", "unit"}
+BARCODE_MAX = 64
+LINES_KEYS = {"ingredients", "scans"}
+
+
+def _scan(raw, i: int) -> dict:
+    """One scan of a batch: {"barcode"} (looked up in the household's Pantry, then Search Database) or {"food_id"} (a food the user
+    just added by hand after a miss), with an optional amount and unit."""
+    if not isinstance(raw, dict) or set(raw) - SCAN_KEYS or ("barcode" in raw) == ("food_id" in raw):
+        raise HTTPException(400, f"scan {i}: send barcode or food_id, and optionally amount with unit")
+    if ("amount" in raw) != ("unit" in raw):
+        raise HTTPException(400, f"scan {i}: send amount together with unit")
+    if "barcode" in raw:
+        code = raw["barcode"].strip() if isinstance(raw["barcode"], str) else ""
+        if not code or len(code) > BARCODE_MAX:
+            raise HTTPException(400, f"scan {i}: barcode must be text of 1 to {BARCODE_MAX} characters")
+        return {**raw, "barcode": code}
+    try:
+        return {**raw, "food_id": core.whole_id(raw["food_id"], "food_id")}
+    except HTTPException as e:
+        raise HTTPException(400, f"scan {i}: {e.detail}")
+
+
+async def scan_food(user: dict, hid: int, code: str) -> dict:
+    """The household's Pantry food for a scanned barcode: an item already in Pantry, else the Search Database barcode result added
+    to Pantry through POST /api/pantry (so a product scanned while building a recipe joins Pantry). A miss has food_id None."""
+    codes = lookup.normalize_barcode(code)["candidates"] or [code]  # the spellings a stored barcode may have (core.normalize_food)
+    with db.conn() as c:
+        row = c.execute(f"SELECT f.id FROM foods f WHERE f.source='pantry' AND f.household_id=? AND f.barcode IN ({','.join('?' * len(codes))}) "
+                        f"AND {core.VISIBLE} ORDER BY f.id LIMIT 1", (hid, *codes, user["id"])).fetchone()
+    if row:
+        return {"food_id": row["id"], "pantry_added": False, "note": "", "valid": True}
+    found = await pantry.search_database_barcode(code, user)
+    if not found["results"]:
+        return {"food_id": None, "pantry_added": False, "note": found.get("note") or pantry.NOT_FOUND, "valid": found.get("valid", False)}
+    cand = found["results"][0]
+    if cand.get("pantry_id"):
+        return {"food_id": cand["pantry_id"], "pantry_added": False, "note": "", "valid": True}
+    saved = await pantry.add_to_pantry(user, {k: v for k, v in cand.items() if k != "pantry_id"})
+    return {"food_id": saved["id"], "pantry_added": bool(saved.get("added")), "note": "", "valid": True}
+
+
+def scan_src(food: dict, amount=None, unit=None) -> tuple:
+    """The line a scanned product stands for: its name (and the amount when one was sent), as import_row stores a line."""
+    name = (food["name"] or "Scanned food")[:200]
+    text = (name + (f" ({food['brand']})" if food.get("brand") else ""))[:300]
+    return core.import_row({"text": text, "name": name, **({"amount": amount, "unit": unit} if amount is not None else {})})
+
+
+@router.post("/{meal_id}/lines")
+async def add_lines(meal_id: int, user: CurrentUser, body: Any = Body(None)):
+    """Add ingredients to a recipe in one batch: {"ingredients"?: [lines as POST /api/meals/import takes them], "scans"?: [{"barcode"}
+    or {"food_id"}, each with an optional amount and unit]}. Typed lines are stored unmatched; a seasoning (is_seasoning) is
+    skipped at once with auto_skipped true. A scan that finds a food becomes a line with that Pantry food attached: with an
+    amount it is matched, without one it is one label serving to confirm (Check Amount), so the review asks for the amount.
+    A scan that finds nothing adds no line and is listed with status missed, for Pantry's own Enter It Yourself (POST /api/pantry
+    with the barcode), after which the food is sent back here as {"food_id"}. Nothing is matched here (see review/match).
+    Answers {"recipe", "added": [new row ids in order], "auto_skipped": [row ids], "scans": [{"barcode"?, "food_id", "status":
+    matched|missed, "item_id", "pantry_added", "note", "valid"}]}."""
+    if not isinstance(body, dict) or set(body) - LINES_KEYS:
+        raise HTTPException(400, "Send ingredients and or scans")
+    texts, raw_scans = body.get("ingredients") or [], body.get("scans") or []
+    if not isinstance(texts, list) or not isinstance(raw_scans, list):
+        raise HTTPException(400, "ingredients and scans must be lists")
+    if not texts and not raw_scans:
+        raise HTTPException(400, "Send at least one ingredient or scan")
+    rows = []
+    for i, it in enumerate(texts, 1):
+        try:
+            rows.append(core.import_row(it))
+        except HTTPException as e:
+            raise HTTPException(400, f"ingredient {i}: {e.detail}")
+    scans = [_scan(s, i) for i, s in enumerate(raw_scans, 1)]
+    with db.conn() as c:
+        core.writable_meal(c, user, meal_id)
+        have = c.execute("SELECT COUNT(*) FROM meal_items WHERE meal_id=?", (meal_id,)).fetchone()[0]
+        hid = households.household_id(c, user["id"])
+        for s in scans:
+            if "food_id" in s:
+                core.need_food(c, s["food_id"])
+                if "amount" in s:
+                    core.check_amount_unit(core.need_food(c, s["food_id"]), s["amount"], s["unit"])
+    if have + len(rows) + len(scans) > MAX_ROWS:
+        raise HTTPException(409, f"A recipe can have at most {MAX_ROWS} ingredients")
+    if hid is None and any("barcode" in s for s in scans):
+        raise HTTPException(400, pantry.NO_HOUSEHOLD)
+    looked: dict = {}  # one lookup per distinct barcode in the batch
+    results = []
+    for s in scans:
+        if "barcode" in s:
+            first = s["barcode"] not in looked
+            if first:
+                looked[s["barcode"]] = await scan_food(user, hid, s["barcode"])
+            hit = dict(looked[s["barcode"]])
+            hit["pantry_added"] = hit["pantry_added"] and first
+            results.append({"barcode": s["barcode"], **hit})
+        else:
+            results.append({"food_id": s["food_id"], "pantry_added": False, "note": "", "valid": True})
+    added, auto = [], []
+    with db.conn() as c:
+        core.writable_meal(c, user, meal_id)
+        t0 = core.table_cooked(c, meal_id)
+        for r in rows:  # (text, amount, unit, name, note, ...)
+            skip = is_seasoning(r[3], r[1], r[2])
+            iid = core.insert_item(c, meal_id, r, skipped=skip, auto_skip=skip)
+            added.append(iid)
+            if skip:
+                auto.append(iid)
+        for s, res in zip(scans, results):
+            res["item_id"], res["status"] = None, "missed"
+            if res["food_id"] is None:
+                continue
+            food = core.need_food(c, res["food_id"], user["id"])
+            if "amount" in s:
+                amount, unit = core.check_amount_unit(food, s["amount"], s["unit"])
+                check = False
+            else:
+                amount, unit = core.check_amount_unit(food, *units.default_pick(food))
+                check = True
+            src = scan_src(food, amount if not check else None, unit if not check else None)
+            core.undelete(c, user["id"], food["id"])
+            res["item_id"] = core.insert_item(c, meal_id, src, food["id"], amount, unit, check=check)
+            res["status"] = "matched"
+            res["food"] = {"id": food["id"], "name": food["name"], "brand": food.get("brand")}
+            added.append(res["item_id"])
+        core.drop_claude_estimate(c, meal_id, t0)
+        core.touch_meal(c, meal_id)
+        meal = core.meal_dict(c, core.writable_meal(c, user, meal_id), user)
+    return {"recipe": meal, "added": added, "auto_skipped": auto, "scans": results}
+
+
+# ---------- one line at a time review ----------
+
+REVIEW_METHODS = ("search", "claude")
+REVIEW_ACTIONS = ("accept", "pick", "skip", "later")
+REVIEW_CANDIDATES = 5
+
+
+def _rows(c, meal_id: int) -> list:
+    return c.execute("SELECT * FROM meal_items WHERE meal_id=? ORDER BY position, id", (meal_id,)).fetchall()
+
+
+def _chunks(ids: list, n: int) -> list[list]:
+    return [ids[i:i + n] for i in range(0, len(ids), n)]
+
+
+def review_next(user: dict, meal_id: int, after: Optional[int] = None, at: Optional[int] = None) -> dict:
+    """The next line needing a decision, in list order: the row at, when it is still pending, else the first pending row after the
+    row after (or after at), else from the top. item null means nothing is pending after that point; pending counts every
+    pending line of the recipe, so pending above 0 with item null means some lines were left for later."""
+    with db.conn() as c:
+        rows = _rows(c, meal_id)
+        order = {r["id"]: n for n, r in enumerate(rows)}
+        pend = [r for r in rows if core.row_pending(r)]
+        start = after if after is not None else at
+        if at is not None and any(r["id"] == at for r in pend):
+            row = next(r for r in pend if r["id"] == at)
+        elif start is not None and start in order:
+            row = next((r for r in pend if order[r["id"]] > order[start]), None)
+        else:
+            row = pend[0] if pend else None
+        item = core.item_dict(c, row, user["id"]) if row is not None else None
+    out = {"item": item, "index": pend.index(row) + 1 if row is not None else None, "pending": len(pend), "done": not pend,
+           "query": item_query(row) if row is not None else None, "candidates": []}
+    if row is not None and row["food_id"] is None and item_query(row):
+        sugg = (item.get("suggestion") or {}).get("food") or {}
+        out["candidates"] = [f for f in local_candidates(item_query(row), REVIEW_CANDIDATES + 1, user_id=user["id"])
+                             if f["id"] != sugg.get("id")][:REVIEW_CANDIDATES]
+    return out
+
+
+def _review_answer(user: dict, meal_id: int, **where) -> dict:
+    nxt = review_next(user, meal_id, **where)
+    with db.conn() as c:
+        return {"recipe": core.meal_dict(c, core.writable_meal(c, user, meal_id), user), "next": nxt}
+
+
+@router.get("/{meal_id}/review/next")
+def get_review_next(meal_id: int, user: CurrentUser, after: Optional[int] = None):
+    """{"item": the next pending line (item_dict, with its stored suggestion) or null, "index", "pending", "done", "query" (the
+    line's name, for Search Database), "candidates": up to 5 other foods from Pantry and Whole Foods}. after: an item id, to
+    go on past a line left for later."""
+    with db.conn() as c:
+        core.writable_meal(c, user, meal_id)
+    return review_next(user, meal_id, after=after)
+
+
+@router.post("/{meal_id}/review/match")
+async def review_match(meal_id: int, user: CurrentUser, body: Any = Body(None)):
+    """Match a batch once: {"method"?: search (default, free) | claude, "item_ids"?: [...], "redo"?: bool}. Without item_ids every
+    pending line with no food and no stored suggestion (redo: with one too), so lines added since the last run are matched and
+    lines already confirmed are never touched. The engine is Match's: match-search for every line, then with claude Claude
+    (POST /match) for lines without a confident search pick (with Full Claude Use every line not from a previous recipe), keeping
+    the search pick when Claude finds nothing. Nothing is accepted: each suggestion is stored on its line for the review.
+    A Claude refusal or failure keeps the search suggestions and is reported in claude_error. Answers {"recipe", "next",
+    "matched": [ids with a suggestion], "unmatched": [ids without], "claude": usage fields or null, "claude_error"}."""
+    body = body if body is not None else {}
+    if not isinstance(body, dict) or set(body) - {"method", "item_ids", "redo"}:
+        raise HTTPException(400, "Send method, item_ids and or redo")
+    method = body.get("method", "search")
+    if method not in REVIEW_METHODS:
+        raise HTTPException(400, "method must be search or claude")
+    if "redo" in body and not isinstance(body["redo"], bool):
+        raise HTTPException(400, "redo must be true or false")
+    wanted = None
+    if "item_ids" in body:
+        if not isinstance(body["item_ids"], list) or not body["item_ids"]:
+            raise HTTPException(400, "item_ids must be a list of ingredient ids")
+        wanted = {core.whole_id(i, "item_ids") for i in body["item_ids"]}
+    with db.conn() as c:
+        core.writable_meal(c, user, meal_id)
+        rows = _rows(c, meal_id)
+    if wanted is not None and wanted - {r["id"] for r in rows}:
+        raise HTTPException(404, "Ingredient not found")
+    ids = [r["id"] for r in rows if core.row_pending(r) and r["food_id"] is None
+           and (r["id"] in wanted if wanted is not None else (body.get("redo") or r["proposal"] is None))]
+    props: dict = {}
+    for chunk in _chunks(ids, SEARCH_MAX_ROWS):
+        out = await match_search(meal_id, user, {"item_ids": chunk})
+        props.update({p["item_id"]: p for p in out["proposals"]})
+    claude_out, claude_error = None, None
+    if method == "claude" and ids:
+        full = core.full_claude_on(user["id"])
+        ask = [i for i in ids if not props[i]["confident"] or (full and not props[i].get("from_previous"))]
+        try:
+            for chunk in _chunks(ask, ai.RECIPE_MATCH_MAX):
+                out = await match(meal_id, user, {"item_ids": chunk})
+                for p in out.pop("proposals"):
+                    if p["kind"] != "none" or props[p["item_id"]]["kind"] == "none":
+                        props[p["item_id"]] = {**p, "method": "claude"}
+                claude_out = out
+        except HTTPException as e:
+            claude_error = {"status": e.status_code, "detail": e.detail}
+    with db.conn() as c:
+        core.writable_meal(c, user, meal_id)
+        for iid, p in props.items():
+            c.execute("UPDATE meal_items SET proposal=? WHERE id=? AND meal_id=? AND food_id IS NULL",
+                      (json.dumps(p, default=str), iid, meal_id))  # a miss is kept too, so a rerun does not ask again
+    ans = _review_answer(user, meal_id)
+    return {**ans, "matched": [i for i in ids if props[i]["kind"] != "none"], "unmatched": [i for i in ids if props[i]["kind"] == "none"],
+            "claude": claude_out, "claude_error": claude_error}
+
+
+@router.post("/{meal_id}/review/{item_id}")
+async def review_decide(meal_id: int, item_id: int, user: CurrentUser, body: Any = Body(None)):
+    """Decide one line: {"action": "accept"} takes the stored suggestion (a Claude estimate is saved as a food first), or confirms
+    the amount of a line that already has a food (Check Amount, a scan); {"action": "pick", "food_id"} takes another food (a
+    candidate, or one just added to Pantry from Search Database or by hand); {"action": "skip"} skips the line; {"action":
+    "later"} leaves it as it is. accept and pick take an optional amount with unit; without one, pick works the amount out
+    from the line as Match does, and when it cannot, the line keeps the food as Check Amount and stays next. Answers
+    {"recipe", "next"}: next is this line while it still needs a decision, else the next pending line after it."""
+    if not isinstance(body, dict) or body.get("action") not in REVIEW_ACTIONS or set(body) - {"action", "food_id", "amount", "unit"}:
+        raise HTTPException(400, "Send action: accept, pick, skip or later (food_id for pick, amount with unit optional)")
+    action = body["action"]
+    if ("amount" in body) != ("unit" in body):
+        raise HTTPException(400, "Send amount together with unit")
+    if ("amount" in body and action not in ("accept", "pick")) or (("food_id" in body) != (action == "pick")):
+        raise HTTPException(400, "food_id goes with pick only, amount and unit with accept or pick")
+    with db.conn() as c:
+        core.writable_meal(c, user, meal_id)
+        row = core.own_item(c, meal_id, item_id)
+    if action == "later":
+        return _review_answer(user, meal_id, after=item_id)
+    if not core.row_pending(row):
+        raise HTTPException(409, "This ingredient is already decided. Change it on the recipe screen.")
+    change: dict
+    if action == "skip":
+        change = {"skipped": True}
+    elif action == "accept":
+        if row["food_id"] is not None:  # Check Amount (a scan, or a match whose amount needs a look): confirm it
+            food_id, amount, unit = row["food_id"], body.get("amount", row["amount"]), body.get("unit", row["unit"])
+        else:
+            sugg = core.row_proposal(row)
+            if not sugg or not sugg.get("food"):
+                raise HTTPException(409, "No suggestion to accept. Pick a food or skip this ingredient.")
+            food = sugg["food"]
+            if food.get("id") is None:  # Claude's estimate: saved as the user's food, as the client did with POST /api/foods
+                food = core.create_food(user, {k: v for k, v in food.items() if k not in ("id", "units")})
+            food_id, amount, unit = food["id"], body.get("amount", sugg.get("amount")), body.get("unit", sugg.get("unit"))
+        change = {"food_id": food_id, "amount": amount, "unit": unit}
+    else:  # pick
+        with db.conn() as c:
+            food = core.need_food(c, core.whole_id(body["food_id"], "food_id"), user["id"])
+        if "amount" in body:
+            change = {"food_id": food["id"], "amount": body["amount"], "unit": body["unit"]}
+        else:
+            food = await with_portions(food, user["id"])
+            amount, unit, _, check, _ = fit_amount(food, [line_pref(food, row)], row["src_name"])
+            change = {"food_id": food["id"], "amount": amount, "unit": unit, **({"check": True} if check else {})}
+    with db.conn() as c:
+        core.writable_meal(c, user, meal_id)
+        core.apply_item(c, item_id, change, user["id"])
+        core.touch_meal(c, meal_id)
+    return _review_answer(user, meal_id, at=item_id)

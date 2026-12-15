@@ -7,7 +7,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.testclient import TestClient
 
 import app as app_pkg
-from app import core, db, deps, lookup
+from app import core, db, deps, households, lookup, pantry
 
 TODAY = date.today().isoformat()
 BREAD = {"name": "Bread", "brand": "Bakery", "serving_amount": 1, "serving_unit": "slice", "serving_g": 34,
@@ -23,6 +23,7 @@ def env(tmp_path, monkeypatch):
     with db.conn() as c:
         db.init_shared(c)
         core.init(c)
+        pantry.init(c)  # v109 search scope reads households; no users yet, so nobody is in one
         c.execute("INSERT INTO users(id, username) VALUES (1, 'a'), (2, 'b')")
     calls = {"barcode": [], "search": [], "search_off": []}
 
@@ -139,16 +140,43 @@ def fake_ai(monkeypatch, enabled, label=True):
     monkeypatch.setattr(app_pkg, "ai", mod, raising=False)
 
 
-def test_barcode_found_is_saved_then_served_locally(env, a, b):
+def add_food(c, source, name, by=None, hid=None, barcode=None, source_id=None):
+    """A foods row straight into the database (Pantry and Whole Foods have no create route yet)."""
+    return c.execute("INSERT INTO foods(source, source_id, barcode, name, serving_amount, serving_unit, kcal, carbs, protein, fat, "
+                     "created_by, household_id) VALUES (?,?,?,?,1,'cup',200,44,4,0.4,?,?)",
+                     (source, source_id, barcode, name, by, hid)).lastrowid
+
+
+def test_barcode_miss_never_goes_live(env, a):
+    """v109 search cutover: a scan with no Pantry or Whole Foods match is an honest not found, never Open Food Facts or USDA."""
     env["barcode_result"] = {"food": off_food(), "note": "", "valid": True}
     r = a.get("/api/foods/barcode/073472001011").json()
-    assert r["food"]["id"] and r["food"]["name"] == "Remote Rice" and r["valid"] is True
-    assert len(env["barcode"]) == 1
-    # Same product by another spelling (13 digit) and by the other user: local, no network.
-    for client, code in ((a, "0073472001011"), (b, "073472001011")):
-        again = client.get(f"/api/foods/barcode/{code}").json()
-        assert again["food"]["id"] == r["food"]["id"]
-    assert len(env["barcode"]) == 1
+    assert r["food"] is None and r["note"] == core.NOT_FOUND_BARCODE and r["valid"] is True
+    assert env["barcode"] == []
+    with db.conn() as c:
+        assert c.execute("SELECT count(*) FROM foods").fetchone()[0] == 0
+        add_food(c, "off", "Remote Rice", barcode="073472001011", source_id="1")  # saved earlier: not in search scope any more
+    assert a.get("/api/foods/barcode/073472001011").json()["food"] is None and env["barcode"] == []
+    bad = a.get("/api/foods/barcode/12").json()
+    assert bad["food"] is None and bad["valid"] is False and "digits" in bad["note"]
+
+
+def test_barcode_finds_whole_foods_and_my_households_pantry_only(env, a, b):
+    with db.conn() as c:
+        c.execute("INSERT INTO users(id, username) VALUES (3, 'c')")
+        home = households.create(c, "Home", 1)
+        households.move(c, 2, home)
+        away = households.create(c, "Away", 3)
+        whole = add_food(c, "whole", "Rice", barcode="073472001011", source_id="w1")
+        theirs = add_food(c, "pantry", "Their Rice", 3, away, barcode="0123456789050")
+        ours = add_food(c, "pantry", "Our Rice", 2, home, barcode="073472001011")
+    for client, code in ((a, "0073472001011"), (b, "073472001011")):  # any spelling, either member: the household's item first
+        assert client.get(f"/api/foods/barcode/{code}").json()["food"]["id"] == ours
+    c3 = TestClient(a.app, headers={"x-user": "3"})
+    assert c3.get("/api/foods/barcode/073472001011").json()["food"]["id"] == whole  # not the other household's Pantry
+    assert a.get("/api/foods/barcode/0123456789050").json()["food"] is None
+    assert c3.get("/api/foods/barcode/0123456789050").json()["food"]["id"] == theirs
+    assert env["barcode"] == []
 
 
 def test_barcode_matches_custom_food_by_any_candidate(env, a):
@@ -180,7 +208,7 @@ def test_barcode_not_found_and_can_ask_ai(env, a, monkeypatch):
     monkeypatch.setitem(sys.modules, "app.ai", None)  # import fails
     monkeypatch.delattr(app_pkg, "ai", raising=False)
     r = a.get("/api/foods/barcode/4006381333931").json()
-    assert r["food"] is None and r["note"] == "Not found" and r["can_ask_ai"] is False
+    assert r["food"] is None and r["note"] == core.NOT_FOUND_BARCODE and r["can_ask_ai"] is False
     fake_ai(monkeypatch, True)
     assert a.get("/api/foods/barcode/4006381333931").json()["can_ask_ai"] is True
     fake_ai(monkeypatch, True, label=False)  # the administrator turned label reading off
@@ -189,46 +217,48 @@ def test_barcode_not_found_and_can_ask_ai(env, a, monkeypatch):
     assert a.get("/api/foods/barcode/4006381333931").json()["can_ask_ai"] is False
 
 
-def test_barcode_with_unusable_remote_food(env, a):
-    env["barcode_result"] = {"food": off_food(kcal=-5), "note": "", "valid": True}
-    r = a.get("/api/foods/barcode/073472001011").json()
-    assert r["food"] is None and "unusable" in r["note"]
-
-
 # ---------- search ----------
 
-def test_search_order_saves_remote_and_dedupes(env, a, b):
+def test_search_order_and_never_live(env, a, b):
     rice = food(a, BREAD | {"name": "Rice Cake"})
     plain = food(a, BREAD | {"name": "Brown RICE", "brand": None})
     fav = food(a, BREAD | {"name": "Zebra rice"})
     a.post(f"/api/favorites/{fav['id']}")
     env["search_result"] = [off_food(), off_food(source_id="222", name="Other Rice")]
+    with db.conn() as c:
+        add_food(c, "whole", "Remote Rice", source_id="w1")
     ids = [f["name"] for f in a.get("/api/foods/search", params={"q": "rice"}).json()["results"]]
     assert ids[0] == "Zebra rice"
-    assert ids[1:3] == ["Rice Cake", "Brown RICE"] and ids[3:] == ["Remote Rice", "Other Rice"]
+    assert ids[1:3] == ["Rice Cake", "Brown RICE"] and ids[3:] == ["Remote Rice"]
     assert rice["id"] and plain["id"]
-    # Second search: remote foods are now local and not duplicated.
-    again = a.get("/api/foods/search", params={"q": "rice"}).json()["results"]
-    assert len(again) == 5 and all(f["id"] for f in again)
+    assert env["search"] == [] and env["search_off"] == []  # v109: never USDA or Open Food Facts live
     with db.conn() as c:
-        assert c.execute("SELECT count(*) FROM foods WHERE source='fdc'").fetchone()[0] == 2
-    # The other user has no favorites, so the order differs but foods are shared.
+        assert c.execute("SELECT count(*) FROM foods WHERE source IN ('off','fdc')").fetchone()[0] == 0
+    # The other user is in no household with me: Whole Foods only, never my custom foods
     other = [f["name"] for f in b.get("/api/foods/search", params={"q": "rice"}).json()["results"]]
-    assert "Zebra rice" in other and other[0] != "Zebra rice"
+    assert other == ["Remote Rice"]
 
 
-def test_search_puts_my_own_past_foods_first_and_tags_them(env, a, b):
-    """Issue #58: foods I made, then foods I logged (latest first), ahead of shorter names from anyone else; own is true for mine."""
-    theirs = food(b, BREAD | {"name": "Couscous"})
+def test_search_ranks_my_households_pantry_as_mine(env, a, b):
+    """v109: a Pantry item belongs to the whole household, so it is Yours (own_rank 0, own true) for every member, whoever added
+    it; a custom food stays its maker's; Whole Foods is nobody's (ordinary rank unless I logged it); another household's Pantry
+    never shows."""
+    with db.conn() as c:
+        c.execute("INSERT INTO users(id, username) VALUES (3, 'c')")
+        home = households.create(c, "Home", 1)
+        households.move(c, 2, home)
+        away = households.create(c, "Away", 3)
+        housemate = add_food(c, "pantry", "Couscous, b's", 2, home)
+        add_food(c, "pantry", "Couscous", 3, away)
+        logged = add_food(c, "whole", "Couscous salad", source_id="w1")
+        plain = add_food(c, "whole", "Couscous", source_id="w2")
     mine = food(a, BREAD | {"name": "Couscous, whole wheat pearl"})
-    logged = food(b, BREAD | {"name": "Couscous salad"})
-    a.post("/api/entries", json={"food_id": logged["id"], "amount": 1, "unit": "slice"})
-    env["search_result"] = []
+    a.post("/api/entries", json={"food_id": logged, "amount": 1, "unit": "cup"})
     got = a.get("/api/foods/search", params={"q": "couscous"}).json()["results"]
-    assert [f["id"] for f in got] == [mine["id"], logged["id"], theirs["id"]]
-    assert [f["own"] for f in got] == [True, True, False]
+    assert [f["id"] for f in got] == [housemate, mine["id"], logged, plain]
+    assert [f["own"] for f in got] == [True, True, True, False]
     other = b.get("/api/foods/search", params={"q": "couscous"}).json()["results"]
-    assert [f["id"] for f in other][:2] == [theirs["id"], logged["id"]] and other[-1]["id"] == mine["id"]  # b made two of them
+    assert [f["id"] for f in other] == [housemate, plain, logged] and [f["own"] for f in other] == [True, False, False]
     assert all("own_rank" not in f for f in got)
 
 
@@ -251,12 +281,16 @@ def test_search_remote_zero_skips_usda(env, a):
         assert c.execute("SELECT count(*) FROM foods WHERE source='fdc'").fetchone()[0] == 0
 
 
-def test_search_remote_defaults_to_on_and_remote_one(env, a):
+def test_search_miss_never_goes_live(env, a):
+    """v109 search cutover: remote=1 (the default, and Search on the Add screen) no longer reaches USDA or Open Food Facts; a miss
+    is an empty list with a plain note."""
     env["search_result"] = [off_food()]
-    for params in ({"q": "rice"}, {"q": "rice", "remote": 1}):
-        names = [f["name"] for f in a.get("/api/foods/search", params=params).json()["results"]]
-        assert names == ["Remote Rice"]
-    assert env["search"] == ["rice", "rice"]
+    env["off_result"] = [off_food(source="off", source_id="5000159407236", name="Rice Pudding")]
+    for params in ({"q": "rice"}, {"q": "rice", "remote": 1}, {"q": "rice", "source": "off"}, {"q": "rice", "source": "fdc"}):
+        assert a.get("/api/foods/search", params=params).json() == {"results": [], "note": core.NOT_FOUND_SEARCH}
+    assert env["search"] == [] and env["search_off"] == []
+    with db.conn() as c:
+        assert c.execute("SELECT count(*) FROM foods").fetchone()[0] == 0
 
 
 def test_search_remote_zero_keeps_favorites(env, a):
@@ -266,32 +300,30 @@ def test_search_remote_zero_keeps_favorites(env, a):
     assert [f["id"] for f in r] == [fav["id"]]
 
 
-def test_search_skips_bad_remote_food(env, a):
-    env["search_result"] = [off_food(kcal=-1), off_food(source_id="9")]
-    assert [f["source_id"] for f in a.get("/api/foods/search", params={"q": "x"}).json()["results"]] == ["9"]
-
-
-def test_search_all_sources_queries_usda_then_open_food_facts(env, a):
-    env["search_result"] = [off_food()]
-    env["off_result"] = [off_food(source="off", source_id="5000159407236", name="Rice Pudding")]
-    r = a.get("/api/foods/search", params={"q": "rice", "source": "all"}).json()["results"]
-    assert [(f["source"], f["name"]) for f in r] == [("fdc", "Remote Rice"), ("off", "Rice Pudding")]
-    assert env["search"] == ["rice"] and env["search_off"] == ["rice"]
+def test_default_search_is_pantry_and_whole_foods_not_off_or_fdc(env, a):
+    with db.conn() as c:
+        home = households.create(c, "Home", 1)
+        add_food(c, "off", "Rice Pudding", source_id="5000159407236")
+        add_food(c, "fdc", "Remote Rice", source_id="111")
+        whole = add_food(c, "whole", "Rice, white", source_id="w1")
+        pantry_ = add_food(c, "pantry", "Rice crackers", 2, home)
+    r = a.get("/api/foods/search", params={"q": "rice"}).json()["results"]
+    assert {f["id"] for f in r} == {whole, pantry_} and {f["source"] for f in r} == {"whole", "pantry"}
 
 
 def test_search_one_source_only(env, a):
+    """off or fdc: foods of that source already saved here (local only, never live); a custom food shows only under All."""
     custom = food(a, BREAD | {"name": "Rice Cake"})
-    env["search_result"] = [off_food()]
-    env["off_result"] = [off_food(source="off", source_id="5000159407236", name="Rice Pudding")]
+    with db.conn() as c:
+        add_food(c, "off", "Rice Pudding", source_id="5000159407236")
+        add_food(c, "fdc", "Remote Rice", source_id="111")
     off = a.get("/api/foods/search", params={"q": "rice", "source": "off"}).json()["results"]
-    assert [f["name"] for f in off] == ["Rice Pudding"] and env["search"] == []
+    assert [f["name"] for f in off] == ["Rice Pudding"]
     fdc = a.get("/api/foods/search", params={"q": "rice", "source": "fdc"}).json()["results"]
-    assert [f["name"] for f in fdc] == ["Remote Rice"] and env["search_off"] == ["rice"]
-    # Local matches follow the source too, so a custom food shows only under All.
-    typing = a.get("/api/foods/search", params={"q": "rice", "source": "off", "remote": 0}).json()["results"]
-    assert [f["name"] for f in typing] == ["Rice Pudding"]
+    assert [f["name"] for f in fdc] == ["Remote Rice"]
     every = [f["id"] for f in a.get("/api/foods/search", params={"q": "rice", "remote": 0}).json()["results"]]
-    assert custom["id"] in every
+    assert every == [custom["id"]]
+    assert env["search"] == [] and env["search_off"] == []
 
 
 def test_search_bad_source_400(env, a):
@@ -821,3 +853,36 @@ def test_search_ranks_whole_words_before_substrings(env, a, b):
     names = [f["name"] for f in a.get("/api/foods/search", params={"q": "salt", "remote": 0}).json()["results"]]
     assert names[0] == "Salt, table" and "Unsalted Butter" not in names and "Peanut butter without salt" in names
     assert [f["name"] for f in a.get("/api/foods/search", params={"q": "chick", "remote": 0}).json()["results"]] == ["Chickpeas"]
+
+
+def test_refresh_nutrients_on_pantry_food_uses_its_origin_id(env, a, b, monkeypatch):
+    """v111: a Pantry food added from Search Database stores "{household}:{off|fdc}:{id}" as source_id; Refresh Nutrients
+    looks it up by the original source and id, keeps the combined id as stored, and stays the household's to refresh."""
+    with db.conn() as c:
+        hid = households.create(c, "Home", 1)
+        fid = add_food(c, "pantry", "Hazelnut Spread", 1, hid, source_id=f"{hid}:off:3017620422003")
+        fdc_id = add_food(c, "pantry", "Soup", 1, hid, source_id=f"{hid}:fdc:2345678")
+    asked = []
+
+    async def fake_refresh(f):
+        asked.append((f["source"], f["source_id"]))
+        return {"food": {**f, "fiber": 3, "iron": 1.5, "portions": None}, "note": "", "error": None}
+    monkeypatch.setattr(lookup, "refresh", fake_refresh)
+    r = a.post(f"/api/foods/{fid}/refresh-nutrients")
+    assert r.status_code == 200, r.text
+    assert asked == [("off", "3017620422003")]
+    assert set(r.json()["filled"]) == {"fiber", "iron"}
+    got = r.json()["food"]
+    assert got["fiber"] == 3 and got["iron"] == 1.5
+    assert got["source"] == "pantry" and got["source_id"] == f"{hid}:off:3017620422003"  # dedup key unchanged
+    assert a.post(f"/api/foods/{fdc_id}/refresh-nutrients").status_code == 200 and asked[-1] == ("fdc", "2345678")
+    assert b.post(f"/api/foods/{fid}/refresh-nutrients").status_code in (403, 404)  # not in the household
+
+
+def test_lookup_origin_parses_only_pantry_combined_ids():
+    f = {"source": "pantry", "source_id": "7:off:abc:def", "barcode": None}
+    assert core.lookup_origin(f) == {**f, "source": "off", "source_id": "abc:def"}
+    for same in ({"source": "pantry", "source_id": None}, {"source": "pantry", "source_id": "3017620422003"},
+                 {"source": "pantry", "source_id": "x:off:1"}, {"source": "pantry", "source_id": "7:custom:1"},
+                 {"source": "off", "source_id": "7:off:1"}, {"source": "pantry", "source_id": "7:fdc:"}):
+        assert core.lookup_origin(same) is same

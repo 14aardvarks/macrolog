@@ -554,6 +554,8 @@ async def describe_item(user: CurrentUser, body: Any = Body(None)):
     with db.conn() as c:
         own = bool(c.execute("SELECT 1 FROM foods WHERE id=? AND created_by=? UNION SELECT 1 FROM favorites WHERE user_id=? AND food_id=? "
                              "UNION SELECT 1 FROM last_used WHERE user_id=? AND food_id=?", (food["id"], uid, uid, food["id"], uid, food["id"])).fetchone())
+        if not own and food["source"] == "pantry":  # my household's Pantry food is mine too, whoever in it added it (v109)
+            own = core.owns_food(c, uid, c.execute("SELECT * FROM foods WHERE id=?", (food["id"],)).fetchone())
     source = "estimate" if food["source"] == "ai" and not own else "yours" if own or food["source"] == "custom" else "database"
     item = food_item(f, food, source, fitted)
     item.update(id=None, key=None, meal=None, described=food["name"], claude={"amount": amount, "unit": unit, "grams": grams})
